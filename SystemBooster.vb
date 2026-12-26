@@ -1,0 +1,1079 @@
+Imports System
+Imports System.Collections.Generic
+Imports System.Diagnostics
+Imports System.Globalization
+Imports System.IO
+Imports System.Runtime.InteropServices
+Imports System.Security.Principal
+Imports System.Text
+Imports System.Text.RegularExpressions
+Imports System.Threading.Tasks
+Imports Microsoft.Win32
+Imports Microsoft.VisualBasic
+
+Namespace VRAMCleanStarLite
+
+    ''' <summary>
+    ''' Reversible Game-Session-Helfer für Windows 10/11.
+    ''' Schaltet nur das Energieprofil um, speichert den Ausgangszustand und stellt ihn wieder her.
+    ''' Keine Registry-Schreibzugriffe, kein Loop-RAM-Trimming, keine Zwangsmaßnahmen.
+    ''' </summary>
+    Public Class SystemBooster
+        Public Const UltimatePerformanceGuid As String = "e9a42b02-d5df-448d-aa00-03f14749eb61"
+        Public Const HighPerformanceGuid As String = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+        Public Const UnsupportedStatus As String = "Nicht unterstützt / fehlende Rechte"
+
+        Private Const StateFileName As String = "session_state.json"
+        Private Const PowerCfgTimeoutMs As Integer = 8000
+        Private Const AppFolderName As String = "VRAMCleanStarLite"
+
+        Public Property IsSessionActive As Boolean = False
+        Public Property ActiveProfileGuid As String = ""
+        Public Property ActiveProfileName As String = ""
+        Public Property OriginalProfileGuid As String = ""
+        Public Property OriginalProfileName As String = ""
+        Public Property LastMessage As String = ""
+
+        Public Class BoostResult
+            Public Property Success As Boolean = False
+            Public Property Status As String = ""
+            Public Property Message As String = ""
+            Public Property ProfileName As String = ""
+            Public Property OriginalProfileName As String = ""
+        End Class
+
+        Public Class SessionStateInfo
+            Public Property Active As Boolean = False
+            Public Property OriginalSchemeGuid As String = ""
+            Public Property OriginalSchemeName As String = ""
+            Public Property TargetSchemeGuid As String = ""
+            Public Property TargetSchemeName As String = ""
+            Public Property StartedAt As String = ""
+            Public Property MachineName As String = ""
+            Public Property PriorityRestores As New List(Of PriorityRestoreEntry)()
+        End Class
+
+        Public Class PriorityActionResult
+            Public Property Changed As Integer = 0
+            Public Property AlreadyAtTarget As Integer = 0
+            Public Property Skipped As Integer = 0
+            Public Property Failed As Integer = 0
+            Public Property StateSaved As Boolean = True
+            Public Property Message As String = ""
+            Public Property Errors As New List(Of String)()
+        End Class
+
+        Public Class PriorityRestoreSummary
+            Public Property Total As Integer = 0
+            Public Property Restored As Integer = 0
+            Public Property Skipped As Integer = 0
+            Public Property Failed As Integer = 0
+            Public Property Errors As New List(Of String)()
+        End Class
+
+        Private Class PriorityChangeRequest
+            Public Property Pid As Integer
+            Public Property NameKey As String
+            Public Property TargetPriority As ProcessPriorityClass
+            Public Property ActionLabel As String
+        End Class
+
+        Private Class PriorityCandidate
+            Public Property Proc As Process
+            Public Property Request As PriorityChangeRequest
+            Public Property Entry As PriorityRestoreEntry
+            Public Property IsNew As Boolean
+        End Class
+
+        Private Shared ReadOnly SyncRoot As New Object()
+
+        Public Class SystemQuickStatus
+            Public Property GameModeEnabled As Boolean? = Nothing
+            Public Property BatterySaverEnabled As Boolean? = Nothing
+            Public Property IsAdministrator As Boolean = False
+            Public Property OnAcPower As Boolean? = Nothing
+
+            Public Function ToShortString() As String
+                Dim gameMode = If(GameModeEnabled.HasValue, If(GameModeEnabled.Value, "Ein", "Aus"), "Unbekannt")
+                Dim saver = If(BatterySaverEnabled.HasValue, If(BatterySaverEnabled.Value, "Ein", "Aus"), "Unbekannt")
+                Dim admin = If(IsAdministrator, "Ja", "Nein")
+                Return String.Format(CultureInfo.InvariantCulture, "Game Mode: {0} | Energiesparen: {1} | Admin: {2}", gameMode, saver, admin)
+            End Function
+        End Class
+
+        Private Class CommandResult
+            Public ExitCode As Integer = -1
+            Public StdOut As String = ""
+            Public StdErr As String = ""
+            Public TimedOut As Boolean = False
+            Public ErrorMessage As String = ""
+            Public ReadOnly Property Ok As Boolean
+                Get
+                    Return String.IsNullOrEmpty(ErrorMessage) AndAlso Not TimedOut AndAlso ExitCode = 0
+                End Get
+            End Property
+
+            Public Function DescribeFailure() As String
+                If Not String.IsNullOrEmpty(ErrorMessage) Then Return ErrorMessage
+                If TimedOut Then Return "Zeitüberschreitung"
+                Dim detail = StdErr.Trim()
+                If String.IsNullOrEmpty(detail) Then detail = StdOut.Trim()
+                If detail.Length > 240 Then detail = detail.Substring(0, 240)
+                If String.IsNullOrEmpty(detail) Then Return "Exit-Code " & ExitCode.ToString(CultureInfo.InvariantCulture)
+                Return "Exit-Code " & ExitCode.ToString(CultureInfo.InvariantCulture) & ": " & detail
+            End Function
+        End Class
+
+        <StructLayout(LayoutKind.Sequential)>
+        Private Structure SYSTEM_POWER_STATUS
+            Public ACLineStatus As Byte
+            Public BatteryFlag As Byte
+            Public BatteryLifePercent As Byte
+            Public SystemStatusFlag As Byte
+            Public BatteryLifeTime As UInteger
+            Public BatteryFullLifeTime As UInteger
+        End Structure
+
+        <DllImport("kernel32.dll", SetLastError:=True)>
+        Private Shared Function GetSystemPowerStatus(ByRef lpSystemPowerStatus As SYSTEM_POWER_STATUS) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+
+        Private Shared Function JsonEscape(value As String) As String
+            If value Is Nothing Then Return ""
+            Dim sb As New StringBuilder(value.Length + 8)
+            For Each ch In value
+                Select Case ch
+                    Case """"c
+                        sb.Append("\""")
+                    Case "\"c
+                        sb.Append("\\")
+                    Case ChrW(8)
+                        sb.Append("\b")
+                    Case ChrW(12)
+                        sb.Append("\f")
+                    Case ChrW(10)
+                        sb.Append("\n")
+                    Case ChrW(13)
+                        sb.Append("\r")
+                    Case ChrW(9)
+                        sb.Append("\t")
+                    Case Else
+                        If AscW(ch) < 32 Then
+                            sb.Append("\u").Append(AscW(ch).ToString("x4", CultureInfo.InvariantCulture))
+                        Else
+                            sb.Append(ch)
+                        End If
+                End Select
+            Next
+            Return sb.ToString()
+        End Function
+
+        Private Shared Function UnescapeJson(value As String) As String
+            If String.IsNullOrEmpty(value) Then Return ""
+            Dim sb As New StringBuilder(value.Length)
+            Dim i As Integer = 0
+            While i < value.Length
+                Dim c = value(i)
+                If c = "\"c AndAlso i + 1 < value.Length Then
+                    i += 1
+                    Select Case value(i)
+                        Case "n"c
+                            sb.Append(ChrW(10))
+                        Case "r"c
+                            sb.Append(ChrW(13))
+                        Case "t"c
+                            sb.Append(ChrW(9))
+                        Case "b"c
+                            sb.Append(ChrW(8))
+                        Case "f"c
+                            sb.Append(ChrW(12))
+                        Case """"c
+                            sb.Append(""""c)
+                        Case "\"c
+                            sb.Append("\"c)
+                        Case Else
+                            sb.Append(value(i))
+                    End Select
+                Else
+                    sb.Append(c)
+                End If
+                i += 1
+            End While
+            Return sb.ToString()
+        End Function
+
+        Private Shared Function ExtractJsonString(json As String, key As String) As String
+            Dim pattern = """" & Regex.Escape(key) & """\s*:\s*""((?:\\.|[^""\\])*)"""
+            Dim m = Regex.Match(json, pattern)
+            If Not m.Success Then Return ""
+            Return UnescapeJson(m.Groups(1).Value)
+        End Function
+
+        Private Shared Function ExtractJsonBool(json As String, key As String) As Boolean
+            Dim pattern = """" & Regex.Escape(key) & """\s*:\s*(true|false)"
+            Dim m = Regex.Match(json, pattern, RegexOptions.IgnoreCase)
+            If Not m.Success Then Return False
+            Return m.Groups(1).Value.Equals("true", StringComparison.OrdinalIgnoreCase)
+        End Function
+
+        Private Shared Function BuildStateJson(state As SessionStateInfo) As String
+            Dim sb As New StringBuilder()
+            sb.AppendLine("{")
+            sb.Append("  ""Active"": ").Append(If(state.Active, "true", "false")).AppendLine(",")
+            sb.Append("  ""OriginalSchemeGuid"": """).Append(JsonEscape(state.OriginalSchemeGuid)).AppendLine(""",")
+            sb.Append("  ""OriginalSchemeName"": """).Append(JsonEscape(state.OriginalSchemeName)).AppendLine(""",")
+            sb.Append("  ""TargetSchemeGuid"": """).Append(JsonEscape(state.TargetSchemeGuid)).AppendLine(""",")
+            sb.Append("  ""TargetSchemeName"": """).Append(JsonEscape(state.TargetSchemeName)).AppendLine(""",")
+            sb.Append("  ""StartedAt"": """).Append(JsonEscape(state.StartedAt)).AppendLine(""",")
+            sb.Append("  ""MachineName"": """).Append(JsonEscape(state.MachineName)).AppendLine(""",")
+            sb.AppendLine("  ""PriorityRestores"": [")
+            If state.PriorityRestores IsNot Nothing Then
+                For i As Integer = 0 To state.PriorityRestores.Count - 1
+                    Dim entry = state.PriorityRestores(i)
+                    sb.Append("    {""Pid"": ").Append(entry.Pid.ToString(CultureInfo.InvariantCulture))
+                    sb.Append(", ""NameKey"": """).Append(JsonEscape(entry.NameKey)).Append("""")
+                    sb.Append(", ""OriginalPriority"": ").Append(entry.OriginalPriority.ToString(CultureInfo.InvariantCulture)).Append("}")
+                    If i < state.PriorityRestores.Count - 1 Then sb.Append(",")
+                    sb.AppendLine()
+                Next
+            End If
+            sb.AppendLine("  ]")
+            sb.AppendLine("}")
+            Return sb.ToString()
+        End Function
+
+        Private Shared Function ExtractJsonInt(json As String, key As String, defaultValue As Integer) As Integer
+            Dim pattern = """" & Regex.Escape(key) & """\s*:\s*(-?\d+)"
+            Dim m = Regex.Match(json, pattern)
+            If Not m.Success Then Return defaultValue
+            Dim value As Integer
+            If Integer.TryParse(m.Groups(1).Value, NumberStyles.Integer, CultureInfo.InvariantCulture, value) Then Return value
+            Return defaultValue
+        End Function
+
+        Private Shared Function ExtractPriorityRestores(json As String) As List(Of PriorityRestoreEntry)
+            Dim result As New List(Of PriorityRestoreEntry)()
+            If String.IsNullOrEmpty(json) Then Return result
+            Try
+                Dim keyMatch = Regex.Match(json, """PriorityRestores""\s*:\s*\[")
+                If Not keyMatch.Success Then Return result
+                Dim start = keyMatch.Index + keyMatch.Length
+                Dim closeIndex = json.IndexOf("]"c, start)
+                If closeIndex < 0 Then Return result
+                Dim content = json.Substring(start, closeIndex - start)
+                For Each m As Match In Regex.Matches(content, "\{[^{}]*\}")
+                    Dim obj = m.Value
+                    Dim pid = ExtractJsonInt(obj, "Pid", -1)
+                    Dim nameKey = SettingsStore.NormalizeProcessName(ExtractJsonString(obj, "NameKey"))
+                    Dim original = ExtractJsonInt(obj, "OriginalPriority", -1)
+                    If pid > 0 AndAlso Not String.IsNullOrEmpty(nameKey) AndAlso [Enum].IsDefined(GetType(ProcessPriorityClass), original) Then
+                        result.Add(New PriorityRestoreEntry With {
+                            .Pid = pid,
+                            .NameKey = nameKey,
+                            .OriginalPriority = original
+                        })
+                    End If
+                Next
+            Catch
+            End Try
+            Return result
+        End Function
+
+        Private Shared Function ParseStateJson(json As String) As SessionStateInfo
+            Dim state As New SessionStateInfo()
+            state.Active = ExtractJsonBool(json, "Active")
+            state.OriginalSchemeGuid = ExtractJsonString(json, "OriginalSchemeGuid")
+            state.OriginalSchemeName = ExtractJsonString(json, "OriginalSchemeName")
+            state.TargetSchemeGuid = ExtractJsonString(json, "TargetSchemeGuid")
+            state.TargetSchemeName = ExtractJsonString(json, "TargetSchemeName")
+            state.StartedAt = ExtractJsonString(json, "StartedAt")
+            state.MachineName = ExtractJsonString(json, "MachineName")
+            state.PriorityRestores = ExtractPriorityRestores(json)
+            Return state
+        End Function
+
+        Private Shared Function GetStateDirectories() As List(Of String)
+            Dim dirs As New List(Of String)()
+            Try
+                Dim localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                If Not String.IsNullOrWhiteSpace(localAppData) Then
+                    dirs.Add(Path.Combine(localAppData, AppFolderName))
+                End If
+            Catch
+            End Try
+            Try
+                Dim baseDir = AppDomain.CurrentDomain.BaseDirectory
+                If Not String.IsNullOrWhiteSpace(baseDir) Then dirs.Add(baseDir)
+            Catch
+            End Try
+            Return dirs
+        End Function
+
+        Private Shared Function WriteStateFile(state As SessionStateInfo) As Boolean
+            Dim json = BuildStateJson(state)
+            For Each stateDir As String In GetStateDirectories()
+                Dim target = Path.Combine(stateDir, StateFileName)
+                Dim tmp = target & ".tmp"
+                Try
+                    Directory.CreateDirectory(stateDir)
+                    File.WriteAllText(tmp, json, New UTF8Encoding(False))
+                    If File.Exists(target) Then File.Delete(target)
+                    File.Move(tmp, target)
+                    Return True
+                Catch
+                    Try
+                        If File.Exists(tmp) Then File.Delete(tmp)
+                    Catch
+                    End Try
+                End Try
+            Next
+            Return False
+        End Function
+
+        Private Shared Function ReadStateFile() As SessionStateInfo
+            For Each stateDir As String In GetStateDirectories()
+                Dim statePath = Path.Combine(stateDir, StateFileName)
+                Try
+                    If File.Exists(statePath) Then
+                        Dim json = File.ReadAllText(statePath)
+                        Return ParseStateJson(json)
+                    End If
+                Catch
+                End Try
+            Next
+            Return Nothing
+        End Function
+
+        Private Shared Sub DeleteStateFiles()
+            For Each stateDir As String In GetStateDirectories()
+                Dim statePath = Path.Combine(stateDir, StateFileName)
+                Try
+                    If File.Exists(statePath) Then File.Delete(statePath)
+                Catch
+                End Try
+            Next
+        End Sub
+
+        Private Shared Function RunProcess(fileName As String, arguments As String, timeoutMs As Integer) As CommandResult
+            Dim res As New CommandResult()
+            Try
+                Dim psi As New ProcessStartInfo(fileName, arguments) With {
+                    .UseShellExecute = False,
+                    .RedirectStandardOutput = True,
+                    .RedirectStandardError = True,
+                    .CreateNoWindow = True,
+                    .WindowStyle = ProcessWindowStyle.Hidden
+                }
+                Using proc As Process = Process.Start(psi)
+                    If proc Is Nothing Then
+                        res.ErrorMessage = "Prozess konnte nicht gestartet werden."
+                        Return res
+                    End If
+                    Dim outTask As Task(Of String) = proc.StandardOutput.ReadToEndAsync()
+                    Dim errTask As Task(Of String) = proc.StandardError.ReadToEndAsync()
+                    If Not proc.WaitForExit(timeoutMs) Then
+                        res.TimedOut = True
+                        Try
+                            proc.Kill()
+                        Catch
+                        End Try
+                        Try
+                            proc.WaitForExit(1000)
+                        Catch
+                        End Try
+                    Else
+                        res.ExitCode = proc.ExitCode
+                    End If
+                    Try
+                        If outTask.Wait(1500) Then res.StdOut = outTask.Result
+                    Catch
+                    End Try
+                    Try
+                        If errTask.Wait(1500) Then res.StdErr = errTask.Result
+                    Catch
+                    End Try
+                End Using
+            Catch ex As Exception
+                res.ErrorMessage = ex.Message
+            End Try
+            Return res
+        End Function
+
+        Private Shared Function RunPowerCfg(arguments As String) As CommandResult
+            Dim exePath = "powercfg.exe"
+            Try
+                Dim systemDir = Environment.SystemDirectory
+                If Not String.IsNullOrWhiteSpace(systemDir) Then
+                    Dim candidate = Path.Combine(systemDir, "powercfg.exe")
+                    If File.Exists(candidate) Then exePath = candidate
+                End If
+            Catch
+            End Try
+            Return RunProcess(exePath, arguments, PowerCfgTimeoutMs)
+        End Function
+
+        Private Shared Function ExtractSchemeName(output As String, guid As String) As String
+            If String.IsNullOrEmpty(output) Then Return guid
+            Try
+                Dim matches = Regex.Matches(output, "\(([^()]*)\)")
+                For i As Integer = matches.Count - 1 To 0 Step -1
+                    Dim name = matches(i).Groups(1).Value.Trim()
+                    If Not String.IsNullOrWhiteSpace(name) Then Return name
+                Next
+            Catch
+            End Try
+            Return guid
+        End Function
+
+        Private Shared Function GetAvailableSchemes() As Dictionary(Of String, String)
+            Dim schemes As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+            Dim r = RunPowerCfg("/list")
+            If Not r.Ok Then Return schemes
+            Try
+                For Each line In r.StdOut.Split(New Char() {ChrW(13), ChrW(10)}, StringSplitOptions.RemoveEmptyEntries)
+                    Dim m = Regex.Match(line, "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*(?:\(([^)]*)\))?")
+                    If m.Success Then
+                        Dim guid = m.Groups(1).Value
+                        Dim name = ""
+                        If m.Groups.Count > 2 AndAlso m.Groups(2).Success Then name = m.Groups(2).Value.Trim()
+                        If String.IsNullOrWhiteSpace(name) Then name = guid
+                        schemes(guid) = name
+                    End If
+                Next
+            Catch
+            End Try
+            Return schemes
+        End Function
+
+        Private Shared Function TryGetActiveScheme(ByRef guid As String, ByRef name As String, ByRef errorText As String) As Boolean
+            guid = ""
+            name = ""
+            errorText = ""
+            Dim r = RunPowerCfg("/getactivescheme")
+            If Not r.Ok Then
+                errorText = r.DescribeFailure()
+                Return False
+            End If
+            Dim m = Regex.Match(r.StdOut, "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+            If Not m.Success Then
+                errorText = "Keine aktive Energieprofil-GUID erkannt."
+                Return False
+            End If
+            guid = m.Groups(1).Value
+            name = ExtractSchemeName(r.StdOut, guid)
+            Return True
+        End Function
+
+        Private Shared Function ApplyScheme(schemeGuid As String, profileName As String) As BoostResult
+            Dim parsed As Guid
+            If Not Guid.TryParse(schemeGuid, parsed) Then
+                Return New BoostResult With {
+                    .Success = False,
+                    .Status = "Fehler",
+                    .Message = "Ungültige Energieprofil-GUID: " & If(schemeGuid, "")
+                }
+            End If
+            Dim r = RunPowerCfg("/setactive " & parsed.ToString("D"))
+            If Not r.Ok Then
+                Return New BoostResult With {
+                    .Success = False,
+                    .Status = UnsupportedStatus,
+                    .Message = UnsupportedStatus & ": powercfg /setactive fehlgeschlagen (" & r.DescribeFailure() & ").",
+                    .ProfileName = profileName
+                }
+            End If
+            Return New BoostResult With {
+                .Success = True,
+                .Status = "Aktiv",
+                .Message = "Energieprofil aktiv: " & profileName,
+                .ProfileName = profileName
+            }
+        End Function
+
+        Private Function Fail(status As String, message As String) As BoostResult
+            LastMessage = message
+            Return New BoostResult With {
+                .Success = False,
+                .Status = status,
+                .Message = message
+            }
+        End Function
+
+        Public Function StartSession() As BoostResult
+            SyncLock SyncRoot
+                Return StartSessionCore()
+            End SyncLock
+        End Function
+
+        Private Function StartSessionCore() As BoostResult
+            If IsSessionActive Then
+                Dim activeMsg = "Game-Session ist bereits aktiv (" & ActiveProfileName & ")."
+                LastMessage = activeMsg
+                Return New BoostResult With {
+                    .Success = True,
+                    .Status = "Aktiv",
+                    .Message = activeMsg,
+                    .ProfileName = ActiveProfileName,
+                    .OriginalProfileName = OriginalProfileName
+                }
+            End If
+
+            Dim activeGuid = ""
+            Dim activeName = ""
+            Dim activeErr = ""
+            If Not TryGetActiveScheme(activeGuid, activeName, activeErr) Then
+                Return Fail(UnsupportedStatus, UnsupportedStatus & ": aktuelles Energieprofil nicht lesbar (" & activeErr & ").")
+            End If
+
+            Dim schemes = GetAvailableSchemes()
+            If schemes.Count = 0 Then
+                Return Fail(UnsupportedStatus, UnsupportedStatus & ": powercfg /list lieferte keine verfügbaren Energieprofile (z. B. Modern Standby oder fehlende Rechte).")
+            End If
+
+            Dim targetGuid = ""
+            Dim targetName = ""
+            If schemes.ContainsKey(UltimatePerformanceGuid) Then
+                targetGuid = UltimatePerformanceGuid
+                targetName = schemes(UltimatePerformanceGuid)
+            ElseIf schemes.ContainsKey(HighPerformanceGuid) Then
+                targetGuid = HighPerformanceGuid
+                targetName = schemes(HighPerformanceGuid)
+            Else
+                Return Fail(UnsupportedStatus, UnsupportedStatus & ": weder Ultimative Leistung noch Höchstleistung verfügbar (z. B. Laptop mit Modern Standby). Aktives Profil bleibt unverändert: " & activeName)
+            End If
+
+            If String.IsNullOrWhiteSpace(targetName) OrElse String.Equals(targetName, targetGuid, StringComparison.OrdinalIgnoreCase) Then
+                If targetGuid.Equals(UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) Then
+                    targetName = "Ultimative Leistung"
+                Else
+                    targetName = "Höchstleistung"
+                End If
+            End If
+
+            Dim previous = ReadStateFile()
+            Dim preservedPriorities As New List(Of PriorityRestoreEntry)()
+            If previous IsNot Nothing AndAlso previous.PriorityRestores IsNot Nothing Then
+                preservedPriorities.AddRange(previous.PriorityRestores)
+            End If
+
+            Dim state As New SessionStateInfo With {
+                .Active = True,
+                .OriginalSchemeGuid = activeGuid,
+                .OriginalSchemeName = activeName,
+                .TargetSchemeGuid = targetGuid,
+                .TargetSchemeName = targetName,
+                .StartedAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture),
+                .MachineName = Environment.MachineName,
+                .PriorityRestores = preservedPriorities
+            }
+
+            ' Erst Zustand persistieren, dann umschalten: bei Absturz ist die Recovery bekannt.
+            If Not WriteStateFile(state) Then
+                Return Fail("Fehler", "session_state.json konnte nicht geschrieben werden; Energieprofil wurde nicht umgeschaltet.")
+            End If
+
+            Dim apply = ApplyScheme(targetGuid, targetName)
+            If Not apply.Success Then
+                If previous IsNot Nothing AndAlso (previous.Active OrElse (previous.PriorityRestores IsNot Nothing AndAlso previous.PriorityRestores.Count > 0)) Then
+                    WriteStateFile(previous)
+                Else
+                    DeleteStateFiles()
+                End If
+                apply.OriginalProfileName = activeName
+                LastMessage = apply.Message
+                Return apply
+            End If
+
+            IsSessionActive = True
+            ActiveProfileGuid = targetGuid
+            ActiveProfileName = targetName
+            OriginalProfileGuid = activeGuid
+            OriginalProfileName = activeName
+
+            Dim msg = "Game-Session aktiv: " & targetName & " (vorher: " & activeName & ")"
+            LastMessage = msg
+            apply.Message = msg
+            apply.OriginalProfileName = activeName
+            Return apply
+        End Function
+
+        Private Function BuildLiveState() As SessionStateInfo
+            Dim state = ReadStateFile()
+            If state Is Nothing Then state = New SessionStateInfo()
+            If state.PriorityRestores Is Nothing Then state.PriorityRestores = New List(Of PriorityRestoreEntry)()
+            state.Active = True
+            state.OriginalSchemeGuid = OriginalProfileGuid
+            state.OriginalSchemeName = OriginalProfileName
+            state.TargetSchemeGuid = ActiveProfileGuid
+            state.TargetSchemeName = ActiveProfileName
+            If String.IsNullOrEmpty(state.StartedAt) Then state.StartedAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture)
+            If String.IsNullOrEmpty(state.MachineName) Then state.MachineName = Environment.MachineName
+            Return state
+        End Function
+
+        Private Function GetStateForUpdate() As SessionStateInfo
+            If IsSessionActive Then Return BuildLiveState()
+            Dim state = ReadStateFile()
+            If state Is Nothing Then state = New SessionStateInfo()
+            If state.PriorityRestores Is Nothing Then state.PriorityRestores = New List(Of PriorityRestoreEntry)()
+            Return state
+        End Function
+
+        Private Shared Function PersistState(state As SessionStateInfo) As Boolean
+            If state Is Nothing Then Return False
+            If Not state.Active AndAlso (state.PriorityRestores Is Nothing OrElse state.PriorityRestores.Count = 0) Then
+                DeleteStateFiles()
+                Return True
+            End If
+            Return WriteStateFile(state)
+        End Function
+
+        Private Shared Function SafeProcessName(proc As Process) As String
+            Try
+                Return proc.ProcessName
+            Catch
+                Return ""
+            End Try
+        End Function
+
+        Private Shared Function FindPriorityEntry(list As List(Of PriorityRestoreEntry), pid As Integer, nameKey As String) As PriorityRestoreEntry
+            If list Is Nothing Then Return Nothing
+            For Each entry In list
+                If entry.Pid = pid AndAlso String.Equals(entry.NameKey, nameKey, StringComparison.OrdinalIgnoreCase) Then Return entry
+            Next
+            Return Nothing
+        End Function
+
+        Private Shared Function RestorePriorityEntries(entries As List(Of PriorityRestoreEntry)) As PriorityRestoreSummary
+            Dim summary As New PriorityRestoreSummary()
+            If entries Is Nothing Then Return summary
+            For Each entry In entries
+                summary.Total += 1
+                Dim proc As Process = Nothing
+                Try
+                    proc = Process.GetProcessById(entry.Pid)
+                    Dim currentKey = SettingsStore.NormalizeProcessName(SafeProcessName(proc))
+                    If Not String.IsNullOrEmpty(entry.NameKey) AndAlso Not String.Equals(entry.NameKey, currentKey, StringComparison.OrdinalIgnoreCase) Then
+                        summary.Skipped += 1
+                        Continue For
+                    End If
+                    If Not [Enum].IsDefined(GetType(ProcessPriorityClass), entry.OriginalPriority) Then
+                        summary.Skipped += 1
+                        Continue For
+                    End If
+                    Dim original = DirectCast([Enum].ToObject(GetType(ProcessPriorityClass), entry.OriginalPriority), ProcessPriorityClass)
+                    If proc.PriorityClass <> original Then proc.PriorityClass = original
+                    summary.Restored += 1
+                Catch ex As ArgumentException
+                    summary.Skipped += 1
+                Catch ex As InvalidOperationException
+                    summary.Skipped += 1
+                Catch ex As System.ComponentModel.Win32Exception
+                    summary.Failed += 1
+                    summary.Errors.Add(String.Format("{0} (PID {1}): {2}", entry.NameKey, entry.Pid, ex.Message))
+                Catch ex As Exception
+                    summary.Failed += 1
+                    summary.Errors.Add(String.Format("{0} (PID {1}): {2}", entry.NameKey, entry.Pid, ex.Message))
+                Finally
+                    If proc IsNot Nothing Then proc.Dispose()
+                End Try
+            Next
+            Return summary
+        End Function
+
+        Private Function RestoreFromState(state As SessionStateInfo) As BoostResult
+            If state Is Nothing Then
+                Return New BoostResult With {
+                    .Success = True,
+                    .Status = "Keine Session",
+                    .Message = "Keine gespeicherte Game-Session gefunden."
+                }
+            End If
+            Dim hasPower = state.Active
+            Dim hasPriority = state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
+            If Not hasPower AndAlso Not hasPriority Then
+                Return New BoostResult With {
+                    .Success = True,
+                    .Status = "Keine Session",
+                    .Message = "Keine gespeicherte Game-Session gefunden."
+                }
+            End If
+
+            Dim powerName = ""
+            If hasPower Then
+                If String.IsNullOrWhiteSpace(state.OriginalSchemeGuid) Then
+                    Dim invalidState = New BoostResult With {
+                        .Success = False,
+                        .Status = "Fehler",
+                        .Message = "Gespeicherter Ausgangszustand enthält keine gültige Energieprofil-GUID."
+                    }
+                    LastMessage = invalidState.Message
+                    Return invalidState
+                End If
+                Dim originalName = state.OriginalSchemeName
+                If String.IsNullOrWhiteSpace(originalName) Then originalName = state.OriginalSchemeGuid
+                Dim restore = ApplyScheme(state.OriginalSchemeGuid, originalName)
+                If Not restore.Success Then
+                    restore.Status = If(restore.Status = UnsupportedStatus, UnsupportedStatus, "Fehler")
+                    restore.Message = "Wiederherstellung fehlgeschlagen: " & restore.Message
+                    LastMessage = restore.Message
+                    Return restore
+                End If
+                powerName = originalName
+            End If
+
+            Dim prio = RestorePriorityEntries(state.PriorityRestores)
+            Dim parts As New List(Of String)()
+            If hasPower Then parts.Add("Ausgangs-Energieprofil wiederhergestellt: " & powerName)
+            If prio.Total > 0 Then
+                parts.Add(String.Format(CultureInfo.InvariantCulture, "Prioritäten wiederhergestellt: {0}, übersprungen: {1}, Fehler: {2}",
+                    prio.Restored, prio.Skipped, prio.Failed))
+            End If
+            Dim msg = If(parts.Count > 0, String.Join(" | ", parts), "Wiederhergestellt.")
+            LastMessage = msg
+            Return New BoostResult With {
+                .Success = True,
+                .Status = "Wiederhergestellt",
+                .Message = msg,
+                .ProfileName = "",
+                .OriginalProfileName = If(hasPower, powerName, "")
+            }
+        End Function
+
+        Public Function RestoreSession() As BoostResult
+            SyncLock SyncRoot
+                Dim state As SessionStateInfo = Nothing
+                If IsSessionActive Then
+                    state = BuildLiveState()
+                Else
+                    state = ReadStateFile()
+                End If
+
+                Dim hasPower = state IsNot Nothing AndAlso state.Active
+                Dim hasPriority = state IsNot Nothing AndAlso state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
+                If state Is Nothing OrElse (Not hasPower AndAlso Not hasPriority) Then
+                    DeleteStateFiles()
+                    Dim msg = "Keine aktive Game-Session vorhanden."
+                    LastMessage = msg
+                    Return New BoostResult With {
+                        .Success = True,
+                        .Status = "Keine Session",
+                        .Message = msg
+                    }
+                End If
+
+                Dim restore = RestoreFromState(state)
+                If restore.Success Then
+                    IsSessionActive = False
+                    ActiveProfileGuid = ""
+                    ActiveProfileName = ""
+                    OriginalProfileGuid = ""
+                    OriginalProfileName = ""
+                    DeleteStateFiles()
+                End If
+                LastMessage = restore.Message
+                Return restore
+            End SyncLock
+        End Function
+
+        Public Function RecoverStaleSession() As BoostResult
+            SyncLock SyncRoot
+                If IsSessionActive Then
+                    Return New BoostResult With {
+                        .Success = True,
+                        .Status = "Aktiv",
+                        .Message = "Game-Session bereits aktiv."
+                    }
+                End If
+
+                Dim state = ReadStateFile()
+                Dim hasPower = state IsNot Nothing AndAlso state.Active
+                Dim hasPriority = state IsNot Nothing AndAlso state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
+                If state Is Nothing OrElse (Not hasPower AndAlso Not hasPriority) Then
+                    DeleteStateFiles()
+                    Return New BoostResult With {
+                        .Success = True,
+                        .Status = "Keine Session",
+                        .Message = "Keine offene Boost-Session aus einem früheren Lauf gefunden."
+                    }
+                End If
+
+                Dim restore = RestoreFromState(state)
+                If restore.Success Then
+                    restore.Status = If(hasPower, "Wiederhergestellt (Absturz-Session)", "Wiederhergestellt (Prioritäten)")
+                    restore.Message = "Offene Boost-Session wiederhergestellt: " & restore.Message
+                    DeleteStateFiles()
+                End If
+                LastMessage = restore.Message
+                Return restore
+            End SyncLock
+        End Function
+
+        Private Function ApplyPriorityChanges(requests As List(Of PriorityChangeRequest), verb As String) As PriorityActionResult
+            Dim res As New PriorityActionResult()
+            If requests Is Nothing OrElse requests.Count = 0 Then
+                res.Message = "Keine passenden Prozesse gefunden."
+                Return res
+            End If
+
+            Dim state = GetStateForUpdate()
+            If state.PriorityRestores Is Nothing Then state.PriorityRestores = New List(Of PriorityRestoreEntry)()
+            Dim candidates As New List(Of PriorityCandidate)()
+            Dim newEntries As New List(Of PriorityRestoreEntry)()
+            Dim seen As New HashSet(Of Integer)()
+            Dim currentPid = Process.GetCurrentProcess().Id
+
+            For Each req In requests
+                If req Is Nothing OrElse req.Pid <= 0 Then Continue For
+                If req.Pid = currentPid Then
+                    res.Skipped += 1
+                    Continue For
+                End If
+                If Not seen.Add(req.Pid) Then
+                    res.Skipped += 1
+                    Continue For
+                End If
+                Dim proc As Process = Nothing
+                Try
+                    proc = Process.GetProcessById(req.Pid)
+                    Dim currentKey = SettingsStore.NormalizeProcessName(SafeProcessName(proc))
+                    If Not String.IsNullOrEmpty(req.NameKey) AndAlso Not String.Equals(req.NameKey, currentKey, StringComparison.OrdinalIgnoreCase) Then
+                        res.Skipped += 1
+                        proc.Dispose()
+                        Continue For
+                    End If
+                    Dim current As ProcessPriorityClass = proc.PriorityClass
+                    If req.TargetPriority = ProcessPriorityClass.BelowNormal Then
+                        If current = ProcessPriorityClass.Idle OrElse current = ProcessPriorityClass.BelowNormal Then
+                            res.AlreadyAtTarget += 1
+                            proc.Dispose()
+                            Continue For
+                        End If
+                    ElseIf req.TargetPriority = ProcessPriorityClass.AboveNormal Then
+                        If current = ProcessPriorityClass.AboveNormal OrElse current = ProcessPriorityClass.High OrElse current = ProcessPriorityClass.RealTime Then
+                            res.AlreadyAtTarget += 1
+                            proc.Dispose()
+                            Continue For
+                        End If
+                    End If
+                    Dim entry = FindPriorityEntry(state.PriorityRestores, req.Pid, currentKey)
+                    Dim isNew As Boolean = False
+                    If entry Is Nothing Then
+                        entry = New PriorityRestoreEntry With {
+                            .Pid = req.Pid,
+                            .NameKey = If(String.IsNullOrEmpty(currentKey), req.NameKey, currentKey),
+                            .OriginalPriority = CInt(current)
+                        }
+                        state.PriorityRestores.Add(entry)
+                        newEntries.Add(entry)
+                        isNew = True
+                    End If
+                    candidates.Add(New PriorityCandidate With {
+                        .Proc = proc,
+                        .Request = req,
+                        .Entry = entry,
+                        .IsNew = isNew
+                    })
+                Catch ex As ArgumentException
+                    res.Skipped += 1
+                    If proc IsNot Nothing Then proc.Dispose()
+                Catch ex As InvalidOperationException
+                    res.Skipped += 1
+                    If proc IsNot Nothing Then proc.Dispose()
+                Catch ex As System.ComponentModel.Win32Exception
+                    res.Failed += 1
+                    res.Errors.Add(String.Format("{0} (PID {1}): {2}", If(req.NameKey, "?"), req.Pid, ex.Message))
+                    If proc IsNot Nothing Then proc.Dispose()
+                Catch ex As Exception
+                    res.Failed += 1
+                    res.Errors.Add(String.Format("{0} (PID {1}): {2}", If(req.NameKey, "?"), req.Pid, ex.Message))
+                    If proc IsNot Nothing Then proc.Dispose()
+                End Try
+            Next
+
+            If candidates.Count = 0 Then
+                res.Message = String.Format(CultureInfo.InvariantCulture, "{0}: 0, bereits am Ziel: {1}, übersprungen: {2}, Fehler: {3}",
+                    verb, res.AlreadyAtTarget, res.Skipped, res.Failed)
+                Return res
+            End If
+
+            If newEntries.Count > 0 Then
+                If Not PersistState(state) Then
+                    For Each entry In newEntries
+                        state.PriorityRestores.Remove(entry)
+                    Next
+                    For Each c In candidates
+                        Try
+                            c.Proc.Dispose()
+                        Catch
+                        End Try
+                    Next
+                    res.StateSaved = False
+                    res.Failed += candidates.Count
+                    res.Errors.Add("session_state.json konnte nicht geschrieben werden; Prioritäten unverändert.")
+                    res.Message = "session_state.json konnte nicht geschrieben werden; Prioritäten unverändert."
+                    Return res
+                End If
+            End If
+
+            Dim removedEntries As Boolean = False
+            For Each c In candidates
+                Try
+                    c.Proc.PriorityClass = c.Request.TargetPriority
+                    res.Changed += 1
+                Catch ex As Exception
+                    res.Failed += 1
+                    res.Errors.Add(String.Format("{0} (PID {1}): {2}", If(c.Request.NameKey, "?"), c.Request.Pid, ex.Message))
+                    If c.IsNew Then
+                        state.PriorityRestores.Remove(c.Entry)
+                        removedEntries = True
+                    End If
+                Finally
+                    Try
+                        c.Proc.Dispose()
+                    Catch
+                    End Try
+                End Try
+            Next
+
+            If removedEntries Then
+                If Not PersistState(state) Then res.StateSaved = False
+            End If
+            res.Message = String.Format(CultureInfo.InvariantCulture, "{0}: {1}, bereits am Ziel: {2}, übersprungen: {3}, Fehler: {4}",
+                verb, res.Changed, res.AlreadyAtTarget, res.Skipped, res.Failed)
+            Return res
+        End Function
+
+        Public Function LowerPriorities(processes As IEnumerable(Of ProcessInfo), Optional settings As SettingsStore = Nothing) As PriorityActionResult
+            SyncLock SyncRoot
+                Dim effective = If(settings, SettingsStore.Load())
+                Dim requests As New List(Of PriorityChangeRequest)()
+                If processes IsNot Nothing Then
+                    For Each p In processes
+                        If p Is Nothing OrElse p.Pid <= 0 Then Continue For
+                        If p.IsWhitelisted OrElse effective.IsWhitelisted(p.NameKey) Then Continue For
+                        If p.Category = "Protected" OrElse Not String.IsNullOrEmpty(p.Reason) Then Continue For
+                        If p.IsGameProcess OrElse p.IsUserGame OrElse effective.IsUserGame(p.NameKey) Then Continue For
+                        If ProcessScanner.IsGameForSettings(p.NameKey, p.Path, effective, p.VRAM_MB) Then Continue For
+                        requests.Add(New PriorityChangeRequest With {
+                            .Pid = p.Pid,
+                            .NameKey = p.NameKey,
+                            .TargetPriority = ProcessPriorityClass.BelowNormal,
+                            .ActionLabel = "senken"
+                        })
+                    Next
+                End If
+                If requests.Count = 0 Then
+                    Dim none As New PriorityActionResult()
+                    none.Message = "Keine passenden Hintergrundprozesse für die Prioritätssenkung gefunden."
+                    Return none
+                End If
+                Return ApplyPriorityChanges(requests, "Prioritäten gesenkt")
+            End SyncLock
+        End Function
+
+        Public Function RaiseGamePriorities(Optional settings As SettingsStore = Nothing) As PriorityActionResult
+            SyncLock SyncRoot
+                Dim effective = If(settings, SettingsStore.Load())
+                Dim games = ProcessScanner.FindRunningGames(effective)
+                Dim requests As New List(Of PriorityChangeRequest)()
+                For Each g In games
+                    requests.Add(New PriorityChangeRequest With {
+                        .Pid = g.Pid,
+                        .NameKey = g.NameKey,
+                        .TargetPriority = ProcessPriorityClass.AboveNormal,
+                        .ActionLabel = "anheben"
+                    })
+                Next
+                If requests.Count = 0 Then
+                    Dim none As New PriorityActionResult()
+                    none.Message = "Keine laufenden Spielprozesse für die optionale Prioritätsanhebung gefunden."
+                    Return none
+                End If
+                Return ApplyPriorityChanges(requests, "Spiel-Prioritäten angehoben")
+            End SyncLock
+        End Function
+
+        Public Function GetSessionStateSnapshot() As SessionStateInfo
+            If IsSessionActive Then Return BuildLiveState()
+            Return ReadStateFile()
+        End Function
+
+        Public Function HasPendingSessionFile() As Boolean
+            If IsSessionActive Then Return False
+            Dim state = ReadStateFile()
+            If state Is Nothing Then Return False
+            If state.Active Then Return True
+            Return state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
+        End Function
+
+        Public Function HasPendingActiveSessionFile() As Boolean
+            If IsSessionActive Then Return False
+            Dim state = ReadStateFile()
+            Return state IsNot Nothing AndAlso state.Active
+        End Function
+
+        Private Shared Function IsAdministrator() As Boolean
+            Try
+                Using identity = WindowsIdentity.GetCurrent()
+                    Dim principal As New WindowsPrincipal(identity)
+                    Return principal.IsInRole(WindowsBuiltInRole.Administrator)
+                End Using
+            Catch
+                Return False
+            End Try
+        End Function
+
+        Private Shared Function ReadGameModeSetting() As Boolean?
+            Try
+                Using key = Registry.CurrentUser.OpenSubKey("Software\Microsoft\GameBar", False)
+                    If key Is Nothing Then Return Nothing
+                    Dim raw = key.GetValue("AutoGameModeEnabled")
+                    If raw Is Nothing Then Return Nothing
+                    Dim value As Integer
+                    If Integer.TryParse(raw.ToString(), value) Then Return value <> 0
+                End Using
+            Catch
+            End Try
+            Return Nothing
+        End Function
+
+        Public Function GetSystemQuickStatus() As SystemQuickStatus
+            Dim status As New SystemQuickStatus()
+            status.IsAdministrator = IsAdministrator()
+            status.GameModeEnabled = ReadGameModeSetting()
+
+            Try
+                Dim power As New SYSTEM_POWER_STATUS()
+                If GetSystemPowerStatus(power) Then
+                    If power.BatteryFlag <> 128 Then
+                        status.BatterySaverEnabled = ((power.SystemStatusFlag And 1) = 1)
+                    End If
+                    If power.ACLineStatus = 1 Then
+                        status.OnAcPower = True
+                    ElseIf power.ACLineStatus = 0 Then
+                        status.OnAcPower = False
+                    End If
+                End If
+            Catch
+            End Try
+            Return status
+        End Function
+
+        Public Function GetSessionSummaryText() As String
+            If IsSessionActive Then
+                Return "Game-Session: AKTIV (" & ActiveProfileName & ", vorher " & OriginalProfileName & ")"
+            End If
+            Dim state = ReadStateFile()
+            If state IsNot Nothing AndAlso state.Active Then
+                Return "Game-Session: offene Session gefunden (" & state.TargetSchemeName & ")"
+            End If
+            If state IsNot Nothing AndAlso state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0 Then
+                Return "Game-Session: inaktiv | Prioritäten gesenkt: " & state.PriorityRestores.Count.ToString(CultureInfo.InvariantCulture) & " (wiederherstellbar)"
+            End If
+            Return "Game-Session: inaktiv"
+        End Function
+
+    End Class
+
+End Namespace

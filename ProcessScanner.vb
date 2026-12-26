@@ -37,7 +37,11 @@ Namespace VRAMCleanStarLite
             "nahimicsvc32", "nahimicsvc64", "nahimic", "amdnoisesuppression", "amdexternaleventsclient",
             "syntpenh", "syntpenhservice", "syntphelper", "etdctrl", "etdservice", "apntex", "apoint", "setpoint",
             "audiosrv", "audioendpointbuilder", "dcomlaunch", "lsm", "synaptics", "ksto", "dax3",
-            "dolbyatmos", "dtsapo", "maxxaudio", "smartaudio", "wavesapo", "steamservice"
+            "dolbyatmos", "dtsapo", "maxxaudio", "smartaudio", "wavesapo", "steamservice",
+            "appxdeploymentclient", "appxdeploymentserver", "staterepository", "clipsvc", "tokenbroker",
+            "wsappx", "wsclient", "licensemanager", "trustedinstaller", "wudfhost", "wudfcompanionhost",
+            "sophos", "sophosav", "sophoshealth", "sophossps", "savservice", "tmbmsrv", "tmccsf",
+            "hedp", "hmpalert", "isafetray", "isafesvc"
         }
 
         Private Shared ReadOnly ProtectedPatterns As New List(Of Regex) From {
@@ -48,7 +52,8 @@ Namespace VRAMCleanStarLite
             New Regex("^(rtk|realtek|nahimic)", RegexOptions.IgnoreCase),
             New Regex("^(syntp|etd|elan|setpoint|apntex|apoint)", RegexOptions.IgnoreCase),
             New Regex("^(wudf|wdf)", RegexOptions.IgnoreCase),
-            New Regex("^(avira|avguard|avcenter|avshadow|avgnt|avg|avast|avp|kav|mcafee|mcshield|norton|nortonsecurity|symantec|eset|ekrn|egui|bitdefender|bdagent|vsserv|malwarebytes|mbam|kaspersky|webroot|wrsa|wrsvc|sophos|trendmicro|crowdstrike|sentinelone|carbonblack|defender|windefend)", RegexOptions.IgnoreCase)
+            New Regex("^(avira|avguard|avcenter|avshadow|avgnt|avg|avast|avp|kav|mcafee|mcshield|norton|nortonsecurity|symantec|eset|ekrn|egui|bitdefender|bdagent|vsserv|malwarebytes|mbam|kaspersky|webroot|wrsa|wrsvc|sophos|savservice|trendmicro|tmccsf|tmbmsrv|crowdstrike|csfalcon|carbonblack|cbdefense|cbagent|sentinelone|sentinelagent|sentinelstaticengine|cylance|cyoptics|cyserver|elastic|elasticendpoint|elastic-agent|mde|mdatp|msmpeng|nissrv|sense|windefend|defender|securityhealth|sechealth|smartscreen|tanium|trellix|mfe|mfemms|mfevtps|fireeye|trafp|forcepoint|websense)", RegexOptions.IgnoreCase),
+            New Regex("^(easyanticheat|easyanticheat_eos|easyanticheatservice|battleye|battleyeservice|beclient|beservice|vgc|vgk|vgksvc|vgtray|faceit|faceitclient|faceitservice|gameguard|nprotect|ggdllhost|xigncode|anticheatexpert)", RegexOptions.IgnoreCase)
         }
 
         Private Shared ReadOnly GameNames As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {
@@ -113,6 +118,11 @@ Namespace VRAMCleanStarLite
             Public Property RequireMB As Integer
         End Class
 
+        Public Class RunningGameInfo
+            Public Property Pid As Integer
+            Public Property NameKey As String
+        End Class
+
         Private Shared ReadOnly OwnProcessIds As New HashSet(Of Integer)
 
         Public Shared Function Scan(minMB As Double) As ScanResult
@@ -127,12 +137,13 @@ Namespace VRAMCleanStarLite
             Return Scan(minMB, mode, minRamMB, DefaultMinCpuPercent)
         End Function
 
-        Public Shared Function Scan(minMB As Double, mode As ScanMode, minRamMB As Double, minCpuPercent As Double) As ScanResult
+        Public Shared Function Scan(minMB As Double, mode As ScanMode, minRamMB As Double, minCpuPercent As Double, Optional settings As SettingsStore = Nothing) As ScanResult
             Dim result As New ScanResult()
             Dim allProcs As Dictionary(Of Integer, Process) = Nothing
 
             If minRamMB < 0 Then minRamMB = DefaultMinRamMB
             If minCpuPercent < 0 Then minCpuPercent = DefaultMinCpuPercent
+            Dim effectiveSettings As SettingsStore = settings
 
             Try
                 ' Initialize own process IDs
@@ -169,6 +180,14 @@ Namespace VRAMCleanStarLite
                     Dim pid As Integer = kvp.Key
                     Dim p As Process = kvp.Value
 
+                    Dim procName = SafeGetProcessName(p)
+                    Dim nameKey = GetProcessNameKey(procName)
+                    If String.IsNullOrEmpty(nameKey) Then Continue For
+
+                    Dim isUserWhitelisted = (effectiveSettings IsNot Nothing AndAlso effectiveSettings.IsWhitelisted(nameKey))
+                    Dim isUserBlacklisted = (effectiveSettings IsNot Nothing AndAlso effectiveSettings.IsBlacklisted(nameKey))
+                    Dim isUserGame = (effectiveSettings IsNot Nothing AndAlso effectiveSettings.IsUserGame(nameKey))
+
                     Dim vramBytes As Long = 0
                     If gpuMemory.ContainsKey(pid) Then vramBytes = gpuMemory(pid)
                     Dim vramMB = Math.Round(vramBytes / 1048576.0, 1)
@@ -183,26 +202,25 @@ Namespace VRAMCleanStarLite
                     If isBackgroundMode Then ramMB = GetWorkingSetMB(p)
                     Dim ramQualified = (ramMB > 0 AndAlso ramMB >= minRamMB)
 
+                    Dim include As Boolean = False
                     Select Case mode
                         Case ScanMode.VramOnly
-                            If Not vramQualified Then Continue For
+                            include = vramQualified
                         Case ScanMode.GameBooster, ScanMode.CpuBooster
                             ' CPU or VRAM qualifies; RAM stays informational and is not a kill criterion here.
-                            If Not vramQualified AndAlso Not cpuQualified Then Continue For
+                            include = vramQualified OrElse cpuQualified
                         Case ScanMode.BackgroundOnly
-                            If Not ramQualified Then Continue For
+                            include = ramQualified
                     End Select
+                    If Not include AndAlso Not isUserBlacklisted AndAlso Not isUserWhitelisted Then Continue For
 
                     If mode = ScanMode.VramOnly Then ramMB = GetWorkingSetMB(p)
-
-                    Dim procName = SafeGetProcessName(p)
-                    Dim nameKey = GetProcessNameKey(procName)
-                    If String.IsNullOrEmpty(nameKey) Then Continue For
 
                     Dim procPath = SafeGetProcessPath(p)
                     Dim mainWindow = SafeGetMainWindowTitle(p)
                     Dim isVramProcess = vramQualified
-                    Dim protectReason = GetProtectionReason(pid, nameKey, procPath, vramMB)
+                    Dim isGameProcess = IsGameForSettings(nameKey, procPath, effectiveSettings, vramMB)
+                    Dim protectReason = GetProtectionReason(pid, nameKey, procPath, vramMB, effectiveSettings)
                     Dim category As String
                     If protectReason IsNot Nothing Then
                         category = "Protected"
@@ -221,7 +239,11 @@ Namespace VRAMCleanStarLite
                         .Category = category,
                         .IsVramProcess = isVramProcess,
                         .MainWindowTitle = mainWindow,
-                        .Reason = protectReason
+                        .Reason = protectReason,
+                        .IsWhitelisted = isUserWhitelisted,
+                        .IsBlacklisted = isUserBlacklisted,
+                        .IsGameProcess = isGameProcess,
+                        .IsUserGame = isUserGame
                     }
 
                     If protectReason IsNot Nothing Then
@@ -356,11 +378,59 @@ Namespace VRAMCleanStarLite
             End Try
         End Function
 
-        Private Shared Function GetProtectionReason(pid As Integer, nameKey As String, path As String, vramMB As Double) As String
+        Private Shared Function GetProtectionReason(pid As Integer, nameKey As String, path As String, vramMB As Double, Optional settings As SettingsStore = Nothing) As String
             If OwnProcessIds.Contains(pid) Then Return "Eigener Prozess"
-            If IsGame(nameKey, path, vramMB) Then Return "Spiel"
+            If settings IsNot Nothing AndAlso settings.IsWhitelisted(nameKey) Then Return "Benutzer-Whitelist"
+            If IsGameForSettings(nameKey, path, settings, vramMB) Then Return "Spiel"
             If IsProtected(nameKey, path) Then Return "Windows/Treiber/Sicherheit"
             Return Nothing
+        End Function
+
+        Public Shared Function IsGameForSettings(nameKey As String, path As String, settings As SettingsStore, Optional vramMB As Double = 0) As Boolean
+            If settings IsNot Nothing AndAlso settings.IsUserGame(nameKey) Then Return True
+            If settings IsNot Nothing AndAlso Not settings.AutoGameDetectEnabled Then Return False
+            Return IsGame(nameKey, path, vramMB)
+        End Function
+
+        Public Shared Function FindRunningGames(settings As SettingsStore) As List(Of RunningGameInfo)
+            Dim result As New List(Of RunningGameInfo)()
+            Dim effective = If(settings, SettingsStore.Load())
+            Dim currentPid = Process.GetCurrentProcess().Id
+            For Each p As Process In Process.GetProcesses()
+                Try
+                    Dim pid = p.Id
+                    If pid <= 0 OrElse pid = currentPid Then Continue For
+                    Dim nameKey = GetProcessNameKey(SafeGetProcessName(p))
+                    If String.IsNullOrEmpty(nameKey) Then Continue For
+                    If IsProtected(nameKey, "") Then Continue For
+                    If effective.IsUserGame(nameKey) Then
+                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey})
+                        Continue For
+                    End If
+                    If Not effective.AutoGameDetectEnabled Then Continue For
+                    If GameNames.Contains(nameKey) Then
+                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey})
+                        Continue For
+                    End If
+                    Dim hasWindow As Boolean = False
+                    Try
+                        hasWindow = (p.MainWindowHandle <> IntPtr.Zero)
+                    Catch
+                    End Try
+                    If Not hasWindow Then Continue For
+                    Dim path = SafeGetProcessPath(p)
+                    If Not String.IsNullOrEmpty(path) AndAlso IsGame(nameKey, path, 0) Then
+                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey})
+                    End If
+                Catch
+                Finally
+                    Try
+                        p.Dispose()
+                    Catch
+                    End Try
+                End Try
+            Next
+            Return result
         End Function
 
         Private Shared Function ClassifyCategory(nameKey As String, path As String, isVram As Boolean) As String
@@ -525,9 +595,10 @@ Namespace VRAMCleanStarLite
             Return result
         End Function
 
-        Public Shared Function CloseProcesses(processes As IEnumerable(Of ProcessInfo)) As CloseResult
+        Public Shared Function CloseProcesses(processes As IEnumerable(Of ProcessInfo), Optional settings As SettingsStore = Nothing) As CloseResult
             Dim res As New CloseResult()
             Dim list As List(Of ProcessInfo) = If(processes Is Nothing, New List(Of ProcessInfo)(), processes.ToList())
+            Dim effectiveSettings = If(settings, SettingsStore.Load())
 
             ' Rebuild own process chain before closing so own process/ancestors are never killed
             OwnProcessIds.Clear()
@@ -545,7 +616,7 @@ Namespace VRAMCleanStarLite
                     If String.IsNullOrEmpty(nameKey) Then nameKey = p.NameKey
                     Dim currentPath = SafeGetProcessPath(proc)
                     If String.IsNullOrEmpty(currentPath) Then currentPath = p.Path
-                    Dim protectReason = GetProtectionReason(p.Pid, nameKey, currentPath, p.VRAM_MB)
+                    Dim protectReason = GetProtectionReason(p.Pid, nameKey, currentPath, p.VRAM_MB, effectiveSettings)
 
                     If protectReason IsNot Nothing Then
                         res.Failed += 1

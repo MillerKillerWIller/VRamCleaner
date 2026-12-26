@@ -170,6 +170,19 @@ Namespace VRAMCleanStarLite
             AddHandler btn.EnabledChanged, AddressOf OnButtonEnabledChanged
         End Sub
 
+        Public Shared Sub UpdateRoundedButtonStyle(btn As Button, baseColor As Color, hoverColor As Color, pressedColor As Color)
+            Dim info = TryCast(btn.Tag, ButtonStateInfo)
+            If info Is Nothing Then
+                StyleRoundedButton(btn, baseColor, hoverColor, pressedColor)
+                Return
+            End If
+            info.BaseColor = baseColor
+            info.HoverColor = hoverColor
+            info.PressedColor = pressedColor
+            info.CurrentState = If(btn.Enabled, ButtonState.Normal, ButtonState.Disabled)
+            btn.Invalidate()
+        End Sub
+
         Private Class ButtonStateInfo
             Public BaseColor As Color
             Public HoverColor As Color
@@ -253,6 +266,30 @@ Namespace VRAMCleanStarLite
             lv.GridLines = False
             lv.MultiSelect = True
             lv.Font = FontBody
+        End Sub
+
+        ' ========== CHECKBOX / TEXTBOX / LISTBOX STYLEN ==========
+        Public Shared Sub StyleCheckBox(chk As CheckBox)
+            chk.BackColor = ColorBg
+            chk.ForeColor = ColorTextPrimary
+            chk.Font = FontBody
+            chk.AutoSize = True
+            chk.UseVisualStyleBackColor = False
+        End Sub
+
+        Public Shared Sub StyleTextBox(tb As TextBox)
+            tb.BackColor = ColorCard
+            tb.ForeColor = ColorTextPrimary
+            tb.BorderStyle = BorderStyle.FixedSingle
+            tb.Font = FontBody
+        End Sub
+
+        Public Shared Sub StyleListBox(lb As ListBox)
+            lb.BackColor = ColorCard
+            lb.ForeColor = ColorTextPrimary
+            lb.BorderStyle = BorderStyle.FixedSingle
+            lb.Font = FontBody
+            lb.IntegralHeight = False
         End Sub
 
         ' ========== COMBOBOX STYLEN ==========

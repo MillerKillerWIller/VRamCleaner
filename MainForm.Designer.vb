@@ -47,6 +47,7 @@ Namespace VRAMCleanStarLite
         Me.numMinCpuPercent = New System.Windows.Forms.NumericUpDown()
         Me.lblMinCpuPercent = New System.Windows.Forms.Label()
         Me.btnScan = New System.Windows.Forms.Button()
+        Me.btnGameSession = New System.Windows.Forms.Button()
         Me.tlpBottom = New System.Windows.Forms.TableLayoutPanel()
         Me.pnlBadges = New System.Windows.Forms.FlowLayoutPanel()
         Me.lblBadgeClosable = New System.Windows.Forms.Label()
@@ -281,12 +282,13 @@ Namespace VRAMCleanStarLite
         Me.panelTop.Controls.Add(Me.lblMinMB)
         Me.panelTop.Controls.Add(Me.cboScanMode)
         Me.panelTop.Controls.Add(Me.lblMode)
+        Me.panelTop.Controls.Add(Me.btnGameSession)
         Me.panelTop.Controls.Add(Me.btnScan)
         Me.panelTop.Dock = System.Windows.Forms.DockStyle.Top
         Me.panelTop.Location = New System.Drawing.Point(0, 0)
         Me.panelTop.Name = "panelTop"
         Me.panelTop.Padding = New System.Windows.Forms.Padding(16, 12, 16, 12)
-        Me.panelTop.Size = New System.Drawing.Size(1120, 88)
+        Me.panelTop.Size = New System.Drawing.Size(1120, 246)
         Me.panelTop.TabIndex = 1
         '
         'lblMode
@@ -310,10 +312,11 @@ Namespace VRAMCleanStarLite
         '
         'lblAdapters
         '
-        Me.lblAdapters.AutoSize = True
+        Me.lblAdapters.AutoEllipsis = True
+        Me.lblAdapters.AutoSize = False
         Me.lblAdapters.Location = New System.Drawing.Point(16, 61)
         Me.lblAdapters.Name = "lblAdapters"
-        Me.lblAdapters.Size = New System.Drawing.Size(108, 15)
+        Me.lblAdapters.Size = New System.Drawing.Size(830, 20)
         Me.lblAdapters.TabIndex = 3
         Me.lblAdapters.Text = "GPU-Adapter: -"
         '
@@ -376,6 +379,17 @@ Namespace VRAMCleanStarLite
         Me.lblMinCpuPercent.Size = New System.Drawing.Size(86, 15)
         Me.lblMinCpuPercent.TabIndex = 8
         Me.lblMinCpuPercent.Text = "Min. CPU (%):"
+        '
+        'btnGameSession
+        '
+        Me.btnGameSession.Anchor = CType((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnGameSession.Font = New System.Drawing.Font("Segoe UI", 9.0!, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point, CType(0, Byte))
+        Me.btnGameSession.Location = New System.Drawing.Point(864, 50)
+        Me.btnGameSession.Name = "btnGameSession"
+        Me.btnGameSession.Size = New System.Drawing.Size(240, 36)
+        Me.btnGameSession.TabIndex = 10
+        Me.btnGameSession.Text = "Game-Session: Start"
+        Me.btnGameSession.UseVisualStyleBackColor = True
         '
         'btnScan
         '
@@ -516,13 +530,13 @@ Namespace VRAMCleanStarLite
         '
         Me.AutoScaleDimensions = New System.Drawing.SizeF(7.0!, 15.0!)
         Me.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font
-        Me.ClientSize = New System.Drawing.Size(1120, 580)
+        Me.ClientSize = New System.Drawing.Size(1120, 738)
         Me.Controls.Add(Me.splitContainer)
         Me.Controls.Add(Me.tlpBottom)
         Me.Controls.Add(Me.panelTop)
         Me.Font = New System.Drawing.Font("Segoe UI", 9.0!, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, CType(0, Byte))
         Me.Icon = New System.Drawing.Icon("VramClear.ico")
-        Me.MinimumSize = New System.Drawing.Size(1100, 560)
+        Me.MinimumSize = New System.Drawing.Size(1100, 718)
         Me.Name = "MainForm"
         Me.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen
         Me.Text = "VRAM-CleanStar Lite+"
@@ -579,6 +593,7 @@ Namespace VRAMCleanStarLite
     Friend WithEvents numMinCpuPercent As System.Windows.Forms.NumericUpDown
     Friend WithEvents lblMinCpuPercent As System.Windows.Forms.Label
     Friend WithEvents btnScan As System.Windows.Forms.Button
+    Friend WithEvents btnGameSession As System.Windows.Forms.Button
     Friend WithEvents tlpBottom As System.Windows.Forms.TableLayoutPanel
     Friend WithEvents pnlBadges As System.Windows.Forms.FlowLayoutPanel
     Friend WithEvents lblBadgeClosable As System.Windows.Forms.Label

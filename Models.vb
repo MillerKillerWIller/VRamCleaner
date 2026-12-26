@@ -21,6 +21,16 @@ Namespace VRAMCleanStarLite
         Public Property IsVramProcess As Boolean
         Public Property MainWindowTitle As String
         Public Property Reason As String ' For protected processes
+        Public Property IsWhitelisted As Boolean
+        Public Property IsBlacklisted As Boolean
+        Public Property IsGameProcess As Boolean
+        Public Property IsUserGame As Boolean
+    End Class
+
+    Public Class PriorityRestoreEntry
+        Public Property Pid As Integer
+        Public Property NameKey As String
+        Public Property OriginalPriority As Integer
     End Class
 
     Public Class ScanResult
