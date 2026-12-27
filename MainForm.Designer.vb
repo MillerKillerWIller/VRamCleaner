@@ -535,7 +535,6 @@ Namespace VRAMCleanStarLite
         Me.Controls.Add(Me.tlpBottom)
         Me.Controls.Add(Me.panelTop)
         Me.Font = New System.Drawing.Font("Segoe UI", 9.0!, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, CType(0, Byte))
-        Me.Icon = New System.Drawing.Icon("VramClear.ico")
         Me.MinimumSize = New System.Drawing.Size(1100, 718)
         Me.Name = "MainForm"
         Me.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen

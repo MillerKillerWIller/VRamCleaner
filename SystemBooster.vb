@@ -524,7 +524,7 @@ Namespace VRAMCleanStarLite
             Return schemes
         End Function
 
-        Private Shared Function TryGetActiveScheme(ByRef guid As String, ByRef name As String, ByRef errorText As String) As Boolean
+        Public Shared Function TryGetActiveScheme(ByRef guid As String, ByRef name As String, ByRef errorText As String) As Boolean
             guid = ""
             name = ""
             errorText = ""
@@ -541,6 +541,21 @@ Namespace VRAMCleanStarLite
             guid = m.Groups(1).Value
             name = ExtractSchemeName(r.StdOut, guid)
             Return True
+        End Function
+
+        Private Shared Function FindSchemeByAlias(schemes As Dictionary(Of String, String), aliases As String()) As String
+            If schemes Is Nothing OrElse schemes.Count = 0 Then Return ""
+            For Each candidate In aliases
+                For Each kvp In schemes
+                    If String.Equals(kvp.Value, candidate, StringComparison.OrdinalIgnoreCase) Then Return kvp.Key
+                Next
+            Next
+            For Each candidate In aliases
+                For Each kvp In schemes
+                    If Not String.IsNullOrEmpty(kvp.Value) AndAlso kvp.Value.IndexOf(candidate, StringComparison.OrdinalIgnoreCase) >= 0 Then Return kvp.Key
+                Next
+            Next
+            Return ""
         End Function
 
         Private Shared Function ApplyScheme(schemeGuid As String, profileName As String) As BoostResult
@@ -618,11 +633,20 @@ Namespace VRAMCleanStarLite
                 targetGuid = HighPerformanceGuid
                 targetName = schemes(HighPerformanceGuid)
             Else
+                ' Dynamisch nach Namen suchen: auch angelegte/kopierte Profile mit eigenem GUID
+                ' (z. B. "Ultimative Leistung") werden als Boost-Ziel erkannt.
+                targetGuid = FindSchemeByAlias(schemes, {"Ultimative Leistung", "Ultimate Performance"})
+                If String.IsNullOrEmpty(targetGuid) Then
+                    targetGuid = FindSchemeByAlias(schemes, {"Höchstleistung", "High performance", "High Performance"})
+                End If
+                If Not String.IsNullOrEmpty(targetGuid) Then targetName = schemes(targetGuid)
+            End If
+            If String.IsNullOrEmpty(targetGuid) Then
                 Return Fail(UnsupportedStatus, UnsupportedStatus & ": weder Ultimative Leistung noch Höchstleistung verfügbar (z. B. Laptop mit Modern Standby). Aktives Profil bleibt unverändert: " & activeName)
             End If
 
             If String.IsNullOrWhiteSpace(targetName) OrElse String.Equals(targetName, targetGuid, StringComparison.OrdinalIgnoreCase) Then
-                If targetGuid.Equals(UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) Then
+                If targetGuid.Equals(UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) OrElse targetName.IndexOf("Ultimative", StringComparison.OrdinalIgnoreCase) >= 0 OrElse targetName.IndexOf("Ultimate", StringComparison.OrdinalIgnoreCase) >= 0 Then
                     targetName = "Ultimative Leistung"
                 Else
                     targetName = "Höchstleistung"

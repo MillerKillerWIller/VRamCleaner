@@ -79,6 +79,7 @@ Namespace VRAMCleanStarLite
         Private chkBenchmarkGpu As CheckBox
         Private btnBenchmarkCancel As Button
         Private btnBenchmarkCopy As Button
+        Private btnBenchmarkCalibrate As Button
         Private lblBenchmarkResult As Label
         Private _benchmarkBusy As Boolean = False
         Private _benchmarkCts As CancellationTokenSource
@@ -148,9 +149,18 @@ Namespace VRAMCleanStarLite
             ' Form-Theme
             UiThemeHelper.ApplyTheme(Me)
             Try
-                Me.Icon = New Icon("VramClear.ico")
+                Dim iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "VramClear.ico")
+                If System.IO.File.Exists(iconPath) Then
+                    Me.Icon = New Icon(iconPath)
+                End If
             Catch
             End Try
+            If Me.Icon Is Nothing Then
+                Try
+                    Me.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)
+                Catch
+                End Try
+            End If
             Me.Text = "VRAM-CleanStar Lite+"
 
             ' Top-Panel
@@ -238,7 +248,7 @@ Namespace VRAMCleanStarLite
         End Sub
 
         Private Sub SetupExtendedUi()
-            panelTop.Height = 312
+            panelTop.Height = 352
 
             chkAutoGameDetect = New CheckBox With {
                 .Name = "chkAutoGameDetect",
@@ -409,35 +419,41 @@ Namespace VRAMCleanStarLite
             btnBenchmark = New Button With {
                 .Name = "btnBenchmark",
                 .Text = "Benchmark / A/B-Test",
-                .Location = New Point(16, 244),
+                .Location = New Point(16, 258),
                 .Size = New Size(170, 44)
             }
             chkBenchmarkGpu = New CheckBox With {
                 .Name = "chkBenchmarkGpu",
                 .Text = "GPU-Testfenster einbeziehen",
-                .Location = New Point(200, 257),
+                .Location = New Point(200, 271),
                 .AutoSize = True,
                 .Checked = True
             }
             btnBenchmarkCancel = New Button With {
                 .Name = "btnBenchmarkCancel",
                 .Text = "Abbrechen",
-                .Location = New Point(404, 244),
+                .Location = New Point(404, 258),
                 .Size = New Size(96, 44),
                 .Enabled = False
             }
             btnBenchmarkCopy = New Button With {
                 .Name = "btnBenchmarkCopy",
                 .Text = "Report kopieren",
-                .Location = New Point(508, 244),
+                .Location = New Point(508, 258),
                 .Size = New Size(120, 44),
                 .Enabled = False
             }
+            btnBenchmarkCalibrate = New Button With {
+                .Name = "btnBenchmarkCalibrate",
+                .Text = "Kalibrierung...",
+                .Location = New Point(16, 304),
+                .Size = New Size(170, 44)
+            }
             lblBenchmarkResult = New Label With {
                 .Name = "lblBenchmarkResult",
-                .Text = "Benchmark: noch nicht ausgeführt (Baseline vs. Boost, ehrlich gemessen).",
+                .Text = "Benchmark: noch nicht ausgeführt (A/B/B/A paarig, ehrlich gemessen).",
                 .Location = New Point(640, 238),
-                .Size = New Size(448, 62),
+                .Size = New Size(448, 94),
                 .AutoSize = False,
                 .TextAlign = ContentAlignment.MiddleLeft
             }
@@ -445,6 +461,7 @@ Namespace VRAMCleanStarLite
             panelTop.Controls.Add(chkBenchmarkGpu)
             panelTop.Controls.Add(btnBenchmarkCancel)
             panelTop.Controls.Add(btnBenchmarkCopy)
+            panelTop.Controls.Add(btnBenchmarkCalibrate)
             panelTop.Controls.Add(lblBenchmarkResult)
             UiThemeHelper.StyleRoundedButton(btnBenchmark,
                 Color.FromArgb(20, 184, 166),
@@ -458,12 +475,17 @@ Namespace VRAMCleanStarLite
                 Color.FromArgb(82, 82, 91),
                 Color.FromArgb(63, 63, 70),
                 Color.FromArgb(39, 39, 42))
+            UiThemeHelper.StyleRoundedButton(btnBenchmarkCalibrate,
+                Color.FromArgb(82, 82, 91),
+                Color.FromArgb(63, 63, 70),
+                Color.FromArgb(39, 39, 42))
             UiThemeHelper.StyleCheckBox(chkBenchmarkGpu)
             UiThemeHelper.StyleLabelMuted(lblBenchmarkResult)
             btnBenchmark.Font = smallButtonFont
             btnBenchmarkCancel.Font = smallButtonFont
             btnBenchmarkCopy.Font = smallButtonFont
-            lblBenchmarkResult.Font = New Font(UiThemeHelper.FontFamilyName, 8.0F, FontStyle.Regular, GraphicsUnit.Point)
+            btnBenchmarkCalibrate.Font = smallButtonFont
+            lblBenchmarkResult.Font = New Font(UiThemeHelper.FontFamilyName, 7.5F, FontStyle.Regular, GraphicsUnit.Point)
 
             SetupTrayIcon()
             SetupProcessContextMenu()
@@ -561,6 +583,7 @@ Namespace VRAMCleanStarLite
             AddHandler btnBenchmark.Click, AddressOf btnBenchmark_Click
             AddHandler btnBenchmarkCancel.Click, AddressOf btnBenchmarkCancel_Click
             AddHandler btnBenchmarkCopy.Click, AddressOf btnBenchmarkCopy_Click
+            AddHandler btnBenchmarkCalibrate.Click, AddressOf btnBenchmarkCalibrate_Click
         End Sub
 
         Private Sub SetupUI()
@@ -954,6 +977,7 @@ Namespace VRAMCleanStarLite
             txtUserGameExe.Enabled = enabled
             lstUserGameExes.Enabled = enabled
             btnBenchmark.Enabled = enabled
+            btnBenchmarkCalibrate.Enabled = enabled
             chkBenchmarkGpu.Enabled = enabled
         End Sub
 
@@ -1671,8 +1695,9 @@ Namespace VRAMCleanStarLite
             btnBenchmarkCancel.Enabled = True
             SetInputsEnabled(False)
             btnBenchmark.Enabled = False
+            btnBenchmarkCalibrate.Enabled = False
             chkBenchmarkGpu.Enabled = False
-            lblBenchmarkResult.Text = "Benchmark läuft: Baseline wird gemessen..."
+            lblBenchmarkResult.Text = "Benchmark läuft: Vorbedingungen prüfen..."
             Try
                 SetStatus("Benchmark: prüfe offene Alt-Session...")
                 If _booster.IsSessionActive Then
@@ -1691,46 +1716,69 @@ Namespace VRAMCleanStarLite
                 Dim diag = Await Task.Run(Function() SystemDiagnostics.BuildReport())
                 token.ThrowIfCancellationRequested()
 
-                ' 2. Baseline (ohne Boost)
-                SetStatus("Benchmark: Baseline-Messung (ohne Boost)...")
-                lblBenchmarkResult.Text = "Benchmark läuft: Baseline (CPU/RAM/GPU)..."
-                Dim baseline = Await BenchmarkRunner.MeasureBlockAsync("Baseline", includeGpu, False, diag, overlays, token)
-                BenchmarkStore.AppendRun(baseline)
-                token.ThrowIfCancellationRequested()
-
-                ' 3. Session-Boost aktivieren (Fehler nicht fatal: Boosted-Lauf mit Hinweis)
-                SetStatus("Benchmark: aktiviere Session-Boost...")
-                Dim startRes = Await Task.Run(Function() _booster.StartSession(settings))
+                ' Paarige A/B/B/A-Sequenz: Baseline, Boosted, Boosted, Baseline
+                Dim sequence = BenchmarkRunner.BuildAbbaSequence()
+                Dim baselineRuns As New List(Of BenchmarkRunResult)()
+                Dim boostedRuns As New List(Of BenchmarkRunResult)()
                 Dim boostWarning As String = ""
-                If Not startRes.Success Then
-                    boostWarning = "Session-Boost nicht verfügbar: " & startRes.Message
-                End If
-                UpdateSessionUi()
-                token.ThrowIfCancellationRequested()
+                Dim sessionGroupId = Guid.NewGuid().ToString("N")
+                For stepIdx As Integer = 0 To sequence.Length - 1
+                    token.ThrowIfCancellationRequested()
+                    Dim stepLabel = sequence(stepIdx)
+                    Dim isBoostStep = String.Equals(stepLabel, "Boosted", StringComparison.Ordinal)
+                    If isBoostStep Then
+                        If Not _booster.IsSessionActive Then
+                            SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark: aktiviere Session-Boost ({0}/4)...", stepIdx + 1))
+                            Dim startRes = Await Task.Run(Function() _booster.StartSession(settings))
+                            If startRes.Success Then
+                                boostWarning = ""
+                            Else
+                                boostWarning = "Session-Boost nicht verfügbar: " & If(startRes.Message, startRes.Status)
+                            End If
+                        End If
+                    Else
+                        If _booster.IsSessionActive OrElse _booster.HasPendingSessionFile() Then
+                            SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark: stelle Baseline her ({0}/4)...", stepIdx + 1))
+                            Dim restRes = Await Task.Run(Function() _booster.RestoreSession())
+                            If Not restRes.Success Then Throw New InvalidOperationException("Session-Restore vor Baseline fehlgeschlagen: " & restRes.Message)
+                        End If
+                        Dim tMsg As String = ""
+                        TimerResolutionHelper.TryDeactivate(tMsg)
+                    End If
+                    UpdateSessionUi()
+                    token.ThrowIfCancellationRequested()
 
-                ' Boosted (mit Session-Boost, falls verfügbar)
-                SetStatus(If(String.IsNullOrEmpty(boostWarning), "Benchmark: Boosted-Messung (mit Session-Boost)...", "Benchmark: Boosted-Messung (Session-Boost nicht verfügbar)..."))
-                lblBenchmarkResult.Text = "Benchmark läuft: Boosted (CPU/RAM/GPU)..."
-                Dim boostActive = _booster.IsSessionActive OrElse TimerResolutionHelper.IsActive
-                Dim boosted = Await BenchmarkRunner.MeasureBlockAsync("Boosted", includeGpu, boostActive, diag, overlays, token)
-                If Not String.IsNullOrEmpty(boostWarning) Then
-                    boosted.ErrorMessage = If(String.IsNullOrEmpty(boosted.ErrorMessage), boostWarning, boostWarning & " | " & boosted.ErrorMessage)
-                End If
-                BenchmarkStore.AppendRun(boosted)
-                token.ThrowIfCancellationRequested()
+                    Dim runIndex As Integer = If(isBoostStep, boostedRuns.Count + 1, baselineRuns.Count + 1)
+                    Dim boostActive = _booster.IsSessionActive OrElse TimerResolutionHelper.IsActive
+                    Dim phaseText = If(isBoostStep,
+                        If(String.IsNullOrEmpty(boostWarning), "Boosted (mit Session-Boost)", "Boosted (Session-Boost nicht verfügbar)"),
+                        "Baseline (ohne Boost)")
+                    SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark {0}/4: {1} {2}/2 – CPU/RAM/GPU...", stepIdx + 1, phaseText, runIndex))
+                    lblBenchmarkResult.Text = String.Format(CultureInfo.InvariantCulture, "Benchmark läuft: Durchgang {0}/4 ({1} {2}/2 – CPU/RAM/GPU)...", stepIdx + 1, stepLabel, runIndex)
+                    Dim run = Await BenchmarkRunner.MeasureBlockAsync(stepLabel, includeGpu, boostActive, diag, overlays, token, runIndex, sessionGroupId)
+                    If isBoostStep AndAlso Not String.IsNullOrEmpty(boostWarning) Then
+                        run.ErrorMessage = If(String.IsNullOrEmpty(run.ErrorMessage), boostWarning, boostWarning & " | " & run.ErrorMessage)
+                    End If
+                    BenchmarkStore.AppendRun(run)
+                    If isBoostStep Then
+                        boostedRuns.Add(run)
+                    Else
+                        baselineRuns.Add(run)
+                    End If
+                Next
 
                 Dim calibration = BenchmarkStore.LoadCalibration()
-                Dim comparison = BenchmarkMath.BuildComparison(baseline, boosted, calibration)
+                Dim comparison = BenchmarkMath.BuildPairedComparison(baselineRuns, boostedRuns, calibration)
                 _lastBenchmarkReport = BenchmarkMath.BuildReportText(comparison)
                 Dim compact = BenchmarkMath.FormatCompact(comparison)
                 If Not String.IsNullOrEmpty(boostWarning) Then
-                    Dim warnShort = If(startRes.Message.Length > 36, startRes.Message.Substring(0, 33) & "...", startRes.Message)
-                    compact &= Environment.NewLine & "Hinweis: Session-Boost nicht verfügbar (" & warnShort & ")"
+                    Dim warnShort = If(boostWarning.Length > 58, boostWarning.Substring(0, 55) & "...", boostWarning)
+                    compact &= Environment.NewLine & warnShort
                 End If
                 lblBenchmarkResult.Text = compact
                 btnBenchmarkCopy.Enabled = True
-                SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark fertig: CPU {0:+0.0;-0.0;0.0}% | RAM {1:+0.0;-0.0;0.0}% | FPS {2:+0.0;-0.0;0.0}% | P99 {3:+0.0;-0.0;0.0}%",
-                    comparison.CpuDeltaPct, comparison.MemoryDeltaPct, comparison.FpsDeltaPct, comparison.P99DeltaPct))
+                SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark fertig (A/B/B/A, {0}): CPU {1:+0.0;-0.0;0.0}% | RAM {2:+0.0;-0.0;0.0}% | FPS {3:+0.0;-0.0;0.0}% | P99 {4:+0.0;-0.0;0.0}%",
+                    comparison.NoiseStatusText, comparison.CpuDeltaPct, comparison.MemoryDeltaPct, comparison.FpsDeltaPct, comparison.P99DeltaPct))
             Catch ex As OperationCanceledException
                 canceled = True
             Catch ex As Exception
@@ -1772,6 +1820,7 @@ Namespace VRAMCleanStarLite
             btnBenchmarkCancel.Enabled = False
             SetInputsEnabled(True)
             btnBenchmark.Enabled = True
+            btnBenchmarkCalibrate.Enabled = True
             chkBenchmarkGpu.Enabled = True
             UpdateSessionUi()
             UpdateButtonStates()
@@ -1796,6 +1845,27 @@ Namespace VRAMCleanStarLite
             End Try
         End Sub
 
+        Private Sub btnBenchmarkCalibrate_Click(sender As Object, e As EventArgs)
+            If _benchmarkBusy OrElse _scanInProgress OrElse _quickBoostBusy Then Return
+            Using dlg As New CalibrationDialog()
+                If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
+                Dim entry As New CalibrationEntry With {
+                    .Timestamp = DateTime.Now.ToString("o", CultureInfo.InvariantCulture),
+                    .Label = "Lokale Referenz",
+                    .SourceName = dlg.SourceName,
+                    .BaselineFps = dlg.BaselineFps,
+                    .BoostedFps = dlg.BoostedFps,
+                    .Notes = dlg.Notes
+                }
+                If BenchmarkStore.AppendCalibration(entry) Then
+                    Dim deltaPct = ((entry.BoostedFps - entry.BaselineFps) / entry.BaselineFps) * 100.0
+                    SetStatus(String.Format(CultureInfo.InvariantCulture, "Lokale Kalibrierung gespeichert: {0} ({1:F1} -> {2:F1} FPS, {3:+0.0;-0.0;0.0}%).", entry.SourceName, entry.BaselineFps, entry.BoostedFps, deltaPct))
+                Else
+                    MessageBox.Show("Kalibrierung konnte nicht in benchmarks.json gespeichert werden.", "Lokale Kalibrierung", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                End If
+            End Using
+        End Sub
+
         ' ========== CUSTOM PAINT EVENTS ==========
 
         Private Sub OnDrawColumnHeader(sender As Object, e As DrawListViewColumnHeaderEventArgs)
@@ -1810,6 +1880,242 @@ Namespace VRAMCleanStarLite
             UiThemeHelper.DrawListViewSubItem(sender, e)
         End Sub
 
+    End Class
+
+    ''' <summary>
+    ''' Schlanker modaler Dark-Theme-Dialog für das lokale Kalibrierungs-Referenzpaar.
+    ''' </summary>
+    Friend Class CalibrationDialog
+        Inherits Form
+
+        Public Property SourceName As String = ""
+        Public Property BaselineFps As Double
+        Public Property BoostedFps As Double
+        Public Property Notes As String = ""
+
+        Private ReadOnly _lblError As Label
+        Private ReadOnly _txtName As TextBox
+        Private ReadOnly _txtBaseline As TextBox
+        Private ReadOnly _txtBoost As TextBox
+        Private ReadOnly _txtNotes As TextBox
+        Private ReadOnly _btnOk As Button
+        Private ReadOnly _btnCancel As Button
+
+        Public Sub New()
+            Me.Text = "Lokale Kalibrierung"
+            Me.FormBorderStyle = FormBorderStyle.FixedDialog
+            Me.ClientSize = New Size(560, 420)
+            Me.StartPosition = FormStartPosition.CenterParent
+            Me.ShowInTaskbar = False
+            Me.ShowIcon = False
+            Me.MaximizeBox = False
+            Me.MinimizeBox = False
+            Me.KeyPreview = True
+            UiThemeHelper.ApplyTheme(Me)
+
+            Dim lblTitle As New Label With {
+                .Name = "lblCalibTitle",
+                .Text = "Lokale Kalibrierung",
+                .Location = New Point(20, 14),
+                .AutoSize = True,
+                .Font = UiThemeHelper.FontHeader
+            }
+            UiThemeHelper.StyleLabelPrimary(lblTitle)
+            lblTitle.Font = UiThemeHelper.FontHeader
+
+            Dim lblSubtitle As New Label With {
+                .Name = "lblCalibSubtitle",
+                .Text = "Eigenes Referenzpaar aus Spiel-Log: FPS ohne Boost und mit Session-Boost. Keine Schätzung – nur dokumentierte Messwerte.",
+                .Location = New Point(20, 44),
+                .Size = New Size(520, 34),
+                .AutoSize = False
+            }
+            UiThemeHelper.StyleLabelSecondary(lblSubtitle)
+
+            Dim lblName As New Label With {
+                .Name = "lblCalibName",
+                .Text = "Name / Quelle *",
+                .Location = New Point(20, 86),
+                .AutoSize = True
+            }
+            UiThemeHelper.StyleLabelSecondary(lblName)
+            _txtName = New TextBox With {
+                .Name = "txtCalibName",
+                .Location = New Point(20, 106),
+                .Size = New Size(520, 28),
+                .MaxLength = 120,
+                .TabIndex = 0
+            }
+            UiThemeHelper.StyleTextBox(_txtName)
+            _txtName.Text = "Eigenes Spiel-Log"
+
+            Dim lblBaseline As New Label With {
+                .Name = "lblCalibBaseline",
+                .Text = "Baseline-Referenz (FPS ohne Boost) *",
+                .Location = New Point(20, 144),
+                .AutoSize = True
+            }
+            UiThemeHelper.StyleLabelSecondary(lblBaseline)
+            _txtBaseline = New TextBox With {
+                .Name = "txtCalibBaseline",
+                .Location = New Point(20, 164),
+                .Size = New Size(250, 28),
+                .MaxLength = 24,
+                .TabIndex = 1
+            }
+            UiThemeHelper.StyleTextBox(_txtBaseline)
+
+            Dim lblBoost As New Label With {
+                .Name = "lblCalibBoost",
+                .Text = "Boost-Referenz (FPS mit Boost) *",
+                .Location = New Point(290, 144),
+                .AutoSize = True
+            }
+            UiThemeHelper.StyleLabelSecondary(lblBoost)
+            _txtBoost = New TextBox With {
+                .Name = "txtCalibBoost",
+                .Location = New Point(290, 164),
+                .Size = New Size(250, 28),
+                .MaxLength = 24,
+                .TabIndex = 2
+            }
+            UiThemeHelper.StyleTextBox(_txtBoost)
+
+            Dim lblNotes As New Label With {
+                .Name = "lblCalibNotes",
+                .Text = "Optionales Spiel/Log-Notizfeld",
+                .Location = New Point(20, 202),
+                .AutoSize = True
+            }
+            UiThemeHelper.StyleLabelSecondary(lblNotes)
+            _txtNotes = New TextBox With {
+                .Name = "txtCalibNotes",
+                .Location = New Point(20, 222),
+                .Size = New Size(520, 74),
+                .Multiline = True,
+                .AcceptsReturn = True,
+                .ScrollBars = ScrollBars.Vertical,
+                .MaxLength = 500,
+                .TabIndex = 3
+            }
+            UiThemeHelper.StyleTextBox(_txtNotes)
+
+            _lblError = New Label With {
+                .Name = "lblCalibError",
+                .Text = "",
+                .Location = New Point(20, 304),
+                .Size = New Size(520, 42),
+                .AutoSize = False
+            }
+            UiThemeHelper.StyleLabelError(_lblError)
+
+            _btnCancel = New Button With {
+                .Name = "btnCalibCancel",
+                .Text = "Abbrechen",
+                .Location = New Point(322, 362),
+                .Size = New Size(104, 38),
+                .DialogResult = DialogResult.Cancel,
+                .TabIndex = 4
+            }
+            UiThemeHelper.StyleRoundedButton(_btnCancel,
+                Color.FromArgb(82, 82, 91),
+                Color.FromArgb(63, 63, 70),
+                Color.FromArgb(39, 39, 42))
+            _btnCancel.Size = New Size(104, 38)
+
+            _btnOk = New Button With {
+                .Name = "btnCalibOk",
+                .Text = "Speichern",
+                .Location = New Point(436, 362),
+                .Size = New Size(104, 38),
+                .TabIndex = 5
+            }
+            UiThemeHelper.StyleRoundedButton(_btnOk,
+                UiThemeHelper.ColorAccentScan,
+                UiThemeHelper.ColorAccentScanHover,
+                UiThemeHelper.ColorAccentScanPressed)
+            _btnOk.Size = New Size(104, 38)
+
+            Me.Controls.Add(lblTitle)
+            Me.Controls.Add(lblSubtitle)
+            Me.Controls.Add(lblName)
+            Me.Controls.Add(_txtName)
+            Me.Controls.Add(lblBaseline)
+            Me.Controls.Add(_txtBaseline)
+            Me.Controls.Add(lblBoost)
+            Me.Controls.Add(_txtBoost)
+            Me.Controls.Add(lblNotes)
+            Me.Controls.Add(_txtNotes)
+            Me.Controls.Add(_lblError)
+            Me.Controls.Add(_btnCancel)
+            Me.Controls.Add(_btnOk)
+
+            Me.AcceptButton = _btnOk
+            Me.CancelButton = _btnCancel
+            AddHandler _btnOk.Click, AddressOf BtnOk_Click
+            AddHandler _btnCancel.Click, AddressOf BtnCancel_Click
+            AddHandler _txtName.TextChanged, AddressOf ClearError
+            AddHandler _txtBaseline.TextChanged, AddressOf ClearError
+            AddHandler _txtBoost.TextChanged, AddressOf ClearError
+        End Sub
+
+        Protected Overrides Sub OnShown(e As EventArgs)
+            MyBase.OnShown(e)
+            _txtName.Focus()
+            _txtName.SelectAll()
+        End Sub
+
+        Private Sub ClearError(sender As Object, e As EventArgs)
+            _lblError.Text = ""
+        End Sub
+
+        Private Sub BtnCancel_Click(sender As Object, e As EventArgs)
+            Me.DialogResult = DialogResult.Cancel
+            Me.Close()
+        End Sub
+
+        Private Sub BtnOk_Click(sender As Object, e As EventArgs)
+            Dim name = _txtName.Text.Trim()
+            If name.Length = 0 Then
+                ShowError("Bitte Name / Quelle angeben.", _txtName)
+                Return
+            End If
+            Dim baseFps As Double = 0.0
+            Dim boostFps As Double = 0.0
+            If Not TryParsePositiveDouble(_txtBaseline.Text, baseFps) Then
+                ShowError("Baseline-Referenz: bitte positiven FPS-Wert eingeben (z. B. 100 oder 100,5).", _txtBaseline)
+                Return
+            End If
+            If Not TryParsePositiveDouble(_txtBoost.Text, boostFps) Then
+                ShowError("Boost-Referenz: bitte positiven FPS-Wert eingeben (z. B. 100 oder 100,5).", _txtBoost)
+                Return
+            End If
+            SourceName = name
+            BaselineFps = baseFps
+            BoostedFps = boostFps
+            Notes = _txtNotes.Text.Trim()
+            Me.DialogResult = DialogResult.OK
+            Me.Close()
+        End Sub
+
+        Private Sub ShowError(message As String, target As TextBox)
+            _lblError.Text = message
+            If target IsNot Nothing Then
+                target.Focus()
+                target.SelectAll()
+            End If
+        End Sub
+
+        Friend Shared Function TryParsePositiveDouble(text As String, ByRef value As Double) As Boolean
+            If String.IsNullOrWhiteSpace(text) Then Return False
+            Dim trimmed = text.Trim()
+            Dim parsed As Double
+            Dim ok = Double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, parsed)
+            If Not ok Then ok = Double.TryParse(trimmed, NumberStyles.Float, CultureInfo.CurrentCulture, parsed)
+            If Not ok OrElse Double.IsNaN(parsed) OrElse Double.IsInfinity(parsed) OrElse parsed <= 0.0 Then Return False
+            value = parsed
+            Return True
+        End Function
     End Class
 
 End Namespace

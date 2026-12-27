@@ -19,6 +19,7 @@ Namespace VRAMCleanStarLite
         Public Shared ReadOnly ColorTextPrimary As Color = ColorTranslator.FromHtml("#F4F4F5") ' Primärtext
         Public Shared ReadOnly ColorTextSecondary As Color = ColorTranslator.FromHtml("#A1A1AA") ' Sekundärtext
         Public Shared ReadOnly ColorTextMuted As Color = ColorTranslator.FromHtml("#71717A")   ' Gedämpfter Text
+        Public Shared ReadOnly ColorTextError As Color = ColorTranslator.FromHtml("#F87171")   ' Fehlerhinweis
 
         ' Akzentfarben mit Hover-States
         Public Shared ReadOnly ColorAccentScan As Color = ColorTranslator.FromHtml("#3B82F6")
@@ -114,6 +115,12 @@ Namespace VRAMCleanStarLite
         Public Shared Sub StyleLabelMuted(lbl As Label)
             lbl.Font = FontBodySmall
             lbl.ForeColor = ColorTextMuted
+            lbl.BackColor = Color.Transparent
+        End Sub
+
+        Public Shared Sub StyleLabelError(lbl As Label)
+            lbl.Font = FontBodySmall
+            lbl.ForeColor = ColorTextError
             lbl.BackColor = Color.Transparent
         End Sub
 
