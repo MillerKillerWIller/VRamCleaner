@@ -1,9 +1,9 @@
-<img width="1563" height="853" alt="Preview" src="https://github.com/user-attachments/assets/84ba287d-c752-41a3-abbe-a16c1382f000" />
+<img width="1563" height="853" alt="760255549-84ba287d-c752-41a3-abbe-a16c1382f000" src="https://github.com/user-attachments/assets/062a817d-e014-46ab-b51a-ae6d8368ea7a" />
 
-<img width="1920" height="1017" alt="Preview2" src="https://github.com/user-attachments/assets/a88c5625-e81b-4d6f-b9e5-a6a49403370f" />
+<img width="1920" height="1017" alt="760255583-a88c5625-e81b-4d6f-b9e5-a6a49403370f" src="https://github.com/user-attachments/assets/1621a3fe-6dd2-40de-a88d-16b6e6275de7" />
 
 
-# VRAM-CleanStar – GPU- & VRAM-Optimizer (Extreme Edition)
+# VRAM-CleanStar – GPU- & VRAM-Optimizer  (Extreme Edition)
 
 [Deutsch](#vram-cleanstar--gpu---vram-optimizer-extreme-edition) | [English](#english)
 
