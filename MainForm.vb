@@ -3,10 +3,12 @@ Imports System.Collections.Generic
 Imports System.Diagnostics
 Imports System.Drawing
 Imports System.Drawing.Drawing2D
+Imports System.Globalization
 Imports System.IO
 Imports System.Linq
 Imports System.Reflection
 Imports System.Runtime.InteropServices
+Imports System.Threading
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
 
@@ -29,6 +31,8 @@ Namespace VRAMCleanStarLite
         Private chkAutoSession As CheckBox
         Private chkQuickBoostHotkey As CheckBox
         Private chkGameAboveNormal As CheckBox
+        Private chkSessionTimer1ms As CheckBox
+        Private chkBackgroundAffinity As CheckBox
         Private lblUserGameExes As Label
         Private txtUserGameExe As TextBox
         Private btnBrowseUserGame As Button
@@ -37,6 +41,8 @@ Namespace VRAMCleanStarLite
         Private lstUserGameExes As ListBox
         Private lblSettingsHint As Label
         Private btnLowerPriority As Button
+        Private btnApplyAffinity As Button
+        Private btnDiagnostics As Button
 
         ' Tray / Hotkey
         Private _notifyIcon As NotifyIcon
@@ -65,7 +71,18 @@ Namespace VRAMCleanStarLite
         Private _noGameSince As Nullable(Of DateTime) = Nothing
         Private _quickBoostBusy As Boolean = False
         Private _scanInProgress As Boolean = False
+        Private _diagnosticsBusy As Boolean = False
         Private Const AutoPollIntervalMs As Integer = 5000
+
+        ' Benchmark / A-B-Test
+        Private btnBenchmark As Button
+        Private chkBenchmarkGpu As CheckBox
+        Private btnBenchmarkCancel As Button
+        Private btnBenchmarkCopy As Button
+        Private lblBenchmarkResult As Label
+        Private _benchmarkBusy As Boolean = False
+        Private _benchmarkCts As CancellationTokenSource
+        Private _lastBenchmarkReport As String = ""
         Private Const AutoRestoreGraceSeconds As Double = 10.0
 
         <DllImport("user32.dll", SetLastError:=True)>
@@ -221,7 +238,7 @@ Namespace VRAMCleanStarLite
         End Sub
 
         Private Sub SetupExtendedUi()
-            panelTop.Height = 246
+            panelTop.Height = 312
 
             chkAutoGameDetect = New CheckBox With {
                 .Name = "chkAutoGameDetect",
@@ -231,20 +248,32 @@ Namespace VRAMCleanStarLite
             }
             chkAutoSession = New CheckBox With {
                 .Name = "chkAutoSession",
-                .Text = "Auto-Session (Spielstart/Spielende)",
-                .Location = New Point(190, 102),
+                .Text = "Auto-Session",
+                .Location = New Point(178, 102),
                 .AutoSize = True
             }
             chkQuickBoostHotkey = New CheckBox With {
                 .Name = "chkQuickBoostHotkey",
-                .Text = "Globaler Hotkey Ctrl+Alt+B (Quick Boost)",
-                .Location = New Point(442, 102),
+                .Text = "Hotkey Ctrl+Alt+B",
+                .Location = New Point(310, 102),
                 .AutoSize = True
             }
             chkGameAboveNormal = New CheckBox With {
                 .Name = "chkGameAboveNormal",
-                .Text = "Spiel auf Above Normal (optional)",
-                .Location = New Point(742, 102),
+                .Text = "Spiel Above Normal",
+                .Location = New Point(460, 102),
+                .AutoSize = True
+            }
+            chkSessionTimer1ms = New CheckBox With {
+                .Name = "chkSessionTimer1ms",
+                .Text = "Session Timer 1 ms",
+                .Location = New Point(610, 102),
+                .AutoSize = True
+            }
+            chkBackgroundAffinity = New CheckBox With {
+                .Name = "chkBackgroundAffinity",
+                .Text = "Hintergrund-Affinität",
+                .Location = New Point(750, 102),
                 .AutoSize = True
             }
 
@@ -279,21 +308,34 @@ Namespace VRAMCleanStarLite
             }
             lblSettingsHint = New Label With {
                 .Name = "lblSettingsHint",
-                .Text = "Rechtsklick in den Listen: Whitelist/Blacklist. Priorität senken wirkt auf markierte oder alle erkannten Hintergrundprozesse.",
-                .Location = New Point(684, 132),
-                .Size = New Size(420, 38)
+                .Text = "Priorität/Affinität wirken nur auf markierte oder erkannte schließbare Hintergrundprozesse. Diagnose ist rein lesend.",
+                .Location = New Point(690, 174),
+                .Size = New Size(414, 62)
             }
             btnLowerPriority = New Button With {
                 .Name = "btnLowerPriority",
                 .Text = "Priorität senken",
-                .Location = New Point(864, 174),
-                .Size = New Size(240, 36),
+                .Location = New Point(684, 131),
+                .Size = New Size(194, 36),
                 .Enabled = False
+            }
+            btnApplyAffinity = New Button With {
+                .Name = "btnApplyAffinity",
+                .Text = "Affinität begrenzen",
+                .Location = New Point(886, 131),
+                .Size = New Size(204, 36),
+                .Enabled = False
+            }
+            btnDiagnostics = New Button With {
+                .Name = "btnDiagnostics",
+                .Text = "Diagnose",
+                .Location = New Point(548, 176),
+                .Size = New Size(130, 36)
             }
             lstUserGameExes = New ListBox With {
                 .Name = "lstUserGameExes",
                 .Location = New Point(16, 176),
-                .Size = New Size(656, 60),
+                .Size = New Size(520, 60),
                 .SelectionMode = SelectionMode.One,
                 .HorizontalScrollbar = True
             }
@@ -302,6 +344,8 @@ Namespace VRAMCleanStarLite
             panelTop.Controls.Add(chkAutoSession)
             panelTop.Controls.Add(chkQuickBoostHotkey)
             panelTop.Controls.Add(chkGameAboveNormal)
+            panelTop.Controls.Add(chkSessionTimer1ms)
+            panelTop.Controls.Add(chkBackgroundAffinity)
             panelTop.Controls.Add(lblUserGameExes)
             panelTop.Controls.Add(txtUserGameExe)
             panelTop.Controls.Add(btnBrowseUserGame)
@@ -310,12 +354,16 @@ Namespace VRAMCleanStarLite
             panelTop.Controls.Add(lblSettingsHint)
             panelTop.Controls.Add(lstUserGameExes)
             panelTop.Controls.Add(btnLowerPriority)
+            panelTop.Controls.Add(btnApplyAffinity)
+            panelTop.Controls.Add(btnDiagnostics)
 
             ' Erweiterte Optik
             UiThemeHelper.StyleCheckBox(chkAutoGameDetect)
             UiThemeHelper.StyleCheckBox(chkAutoSession)
             UiThemeHelper.StyleCheckBox(chkQuickBoostHotkey)
             UiThemeHelper.StyleCheckBox(chkGameAboveNormal)
+            UiThemeHelper.StyleCheckBox(chkSessionTimer1ms)
+            UiThemeHelper.StyleCheckBox(chkBackgroundAffinity)
             UiThemeHelper.StyleLabelPrimary(lblUserGameExes)
             UiThemeHelper.StyleTextBox(txtUserGameExe)
             UiThemeHelper.StyleListBox(lstUserGameExes)
@@ -337,15 +385,85 @@ Namespace VRAMCleanStarLite
                 UiThemeHelper.ColorSectionProtected,
                 Color.FromArgb(217, 119, 6),
                 Color.FromArgb(180, 83, 9))
+            UiThemeHelper.StyleRoundedButton(btnApplyAffinity,
+                Color.FromArgb(139, 92, 246),
+                Color.FromArgb(124, 58, 237),
+                Color.FromArgb(109, 40, 217))
+            UiThemeHelper.StyleRoundedButton(btnDiagnostics,
+                Color.FromArgb(82, 82, 91),
+                Color.FromArgb(63, 63, 70),
+                Color.FromArgb(39, 39, 42))
 
             btnBrowseUserGame.Size = New Size(100, 36)
             btnAddUserGame.Size = New Size(108, 36)
             btnRemoveUserGame.Size = New Size(100, 36)
-            btnLowerPriority.Size = New Size(240, 36)
+            btnLowerPriority.Size = New Size(194, 36)
+            btnApplyAffinity.Size = New Size(204, 36)
+            btnDiagnostics.Size = New Size(130, 36)
             Dim smallButtonFont As New Font(UiThemeHelper.FontFamilyName, 8.5F, FontStyle.Bold, GraphicsUnit.Point)
             btnBrowseUserGame.Font = smallButtonFont
             btnAddUserGame.Font = smallButtonFont
             btnRemoveUserGame.Font = smallButtonFont
+
+            ' Benchmark / A/B-Test (eigene Zeile unter den Einstellungen, keine Überlappung)
+            btnBenchmark = New Button With {
+                .Name = "btnBenchmark",
+                .Text = "Benchmark / A/B-Test",
+                .Location = New Point(16, 244),
+                .Size = New Size(170, 44)
+            }
+            chkBenchmarkGpu = New CheckBox With {
+                .Name = "chkBenchmarkGpu",
+                .Text = "GPU-Testfenster einbeziehen",
+                .Location = New Point(200, 257),
+                .AutoSize = True,
+                .Checked = True
+            }
+            btnBenchmarkCancel = New Button With {
+                .Name = "btnBenchmarkCancel",
+                .Text = "Abbrechen",
+                .Location = New Point(404, 244),
+                .Size = New Size(96, 44),
+                .Enabled = False
+            }
+            btnBenchmarkCopy = New Button With {
+                .Name = "btnBenchmarkCopy",
+                .Text = "Report kopieren",
+                .Location = New Point(508, 244),
+                .Size = New Size(120, 44),
+                .Enabled = False
+            }
+            lblBenchmarkResult = New Label With {
+                .Name = "lblBenchmarkResult",
+                .Text = "Benchmark: noch nicht ausgeführt (Baseline vs. Boost, ehrlich gemessen).",
+                .Location = New Point(640, 238),
+                .Size = New Size(448, 62),
+                .AutoSize = False,
+                .TextAlign = ContentAlignment.MiddleLeft
+            }
+            panelTop.Controls.Add(btnBenchmark)
+            panelTop.Controls.Add(chkBenchmarkGpu)
+            panelTop.Controls.Add(btnBenchmarkCancel)
+            panelTop.Controls.Add(btnBenchmarkCopy)
+            panelTop.Controls.Add(lblBenchmarkResult)
+            UiThemeHelper.StyleRoundedButton(btnBenchmark,
+                Color.FromArgb(20, 184, 166),
+                Color.FromArgb(13, 148, 136),
+                Color.FromArgb(15, 118, 110))
+            UiThemeHelper.StyleRoundedButton(btnBenchmarkCancel,
+                UiThemeHelper.ColorAccentCloseAll,
+                UiThemeHelper.ColorAccentCloseAllHover,
+                UiThemeHelper.ColorAccentCloseAllPressed)
+            UiThemeHelper.StyleRoundedButton(btnBenchmarkCopy,
+                Color.FromArgb(82, 82, 91),
+                Color.FromArgb(63, 63, 70),
+                Color.FromArgb(39, 39, 42))
+            UiThemeHelper.StyleCheckBox(chkBenchmarkGpu)
+            UiThemeHelper.StyleLabelMuted(lblBenchmarkResult)
+            btnBenchmark.Font = smallButtonFont
+            btnBenchmarkCancel.Font = smallButtonFont
+            btnBenchmarkCopy.Font = smallButtonFont
+            lblBenchmarkResult.Font = New Font(UiThemeHelper.FontFamilyName, 8.0F, FontStyle.Regular, GraphicsUnit.Point)
 
             SetupTrayIcon()
             SetupProcessContextMenu()
@@ -430,12 +548,19 @@ Namespace VRAMCleanStarLite
             AddHandler chkAutoSession.CheckedChanged, AddressOf chkAutoSession_CheckedChanged
             AddHandler chkQuickBoostHotkey.CheckedChanged, AddressOf chkQuickBoostHotkey_CheckedChanged
             AddHandler chkGameAboveNormal.CheckedChanged, AddressOf SettingsControl_Changed
+            AddHandler chkSessionTimer1ms.CheckedChanged, AddressOf chkSessionTimer1ms_CheckedChanged
+            AddHandler chkBackgroundAffinity.CheckedChanged, AddressOf chkBackgroundAffinity_CheckedChanged
 
             AddHandler txtUserGameExe.KeyDown, AddressOf txtUserGameExe_KeyDown
             AddHandler btnBrowseUserGame.Click, AddressOf btnBrowseUserGame_Click
             AddHandler btnAddUserGame.Click, AddressOf btnAddUserGame_Click
             AddHandler btnRemoveUserGame.Click, AddressOf btnRemoveUserGame_Click
             AddHandler btnLowerPriority.Click, AddressOf btnLowerPriority_Click
+            AddHandler btnApplyAffinity.Click, AddressOf btnApplyAffinity_Click
+            AddHandler btnDiagnostics.Click, AddressOf btnDiagnostics_Click
+            AddHandler btnBenchmark.Click, AddressOf btnBenchmark_Click
+            AddHandler btnBenchmarkCancel.Click, AddressOf btnBenchmarkCancel_Click
+            AddHandler btnBenchmarkCopy.Click, AddressOf btnBenchmarkCopy_Click
         End Sub
 
         Private Sub SetupUI()
@@ -526,6 +651,8 @@ Namespace VRAMCleanStarLite
                 chkAutoSession.Checked = _settings.AutoSessionEnabled
                 chkQuickBoostHotkey.Checked = _settings.QuickBoostHotkeyEnabled
                 chkGameAboveNormal.Checked = _settings.GameAboveNormalEnabled
+                chkSessionTimer1ms.Checked = _settings.SessionTimer1msEnabled
+                chkBackgroundAffinity.Checked = _settings.BackgroundAffinityEnabled
                 RefreshUserGameList()
             Finally
                 _loadingSettings = False
@@ -542,6 +669,8 @@ Namespace VRAMCleanStarLite
             _settings.AutoSessionEnabled = chkAutoSession.Checked
             _settings.QuickBoostHotkeyEnabled = chkQuickBoostHotkey.Checked
             _settings.GameAboveNormalEnabled = chkGameAboveNormal.Checked
+            _settings.SessionTimer1msEnabled = chkSessionTimer1ms.Checked
+            _settings.BackgroundAffinityEnabled = chkBackgroundAffinity.Checked
         End Sub
 
         Private Sub SaveSettingsFromUi()
@@ -588,6 +717,34 @@ Namespace VRAMCleanStarLite
             Else
                 UnregisterQuickBoostHotkey()
                 SetStatus("Hotkey Ctrl+Alt+B deaktiviert.")
+            End If
+        End Sub
+
+        Private Sub chkSessionTimer1ms_CheckedChanged(sender As Object, e As EventArgs)
+            If _loadingSettings Then Return
+            SaveSettingsFromUi()
+            If Not chkSessionTimer1ms.Checked AndAlso TimerResolutionHelper.IsActive Then
+                Dim msg As String = ""
+                Try
+                    TimerResolutionHelper.TryDeactivate(msg)
+                Catch ex As Exception
+                    msg = "Timer-Auflösung 1 ms Beenden-Fehler: " & ex.Message
+                End Try
+                If Not String.IsNullOrEmpty(msg) Then SetStatus(msg)
+            ElseIf chkSessionTimer1ms.Checked Then
+                SetStatus("Session-Timer 1 ms: wird bei der nächsten Game-Session angefordert.")
+            End If
+            RefreshStatusText()
+        End Sub
+
+        Private Sub chkBackgroundAffinity_CheckedChanged(sender As Object, e As EventArgs)
+            If _loadingSettings Then Return
+            SaveSettingsFromUi()
+            UpdateButtonStates()
+            If chkBackgroundAffinity.Checked Then
+                SetStatus("Hintergrund-Affinität aktiviert: 'Affinität begrenzen' wirkt auf markierte oder erkannte schließbare Prozesse.")
+            Else
+                SetStatus("Hintergrund-Affinität deaktiviert (bereits gesetzte Affinitäten bleiben bis zum Session-Restore).")
             End If
         End Sub
 
@@ -770,6 +927,11 @@ Namespace VRAMCleanStarLite
             End Try
             UnregisterQuickBoostHotkey()
             Try
+                Dim timerMsg As String = ""
+                TimerResolutionHelper.TryDeactivate(timerMsg)
+            Catch
+            End Try
+            Try
                 If _notifyIcon IsNot Nothing Then _notifyIcon.Visible = False
             Catch
             End Try
@@ -784,11 +946,15 @@ Namespace VRAMCleanStarLite
             numMinRamMB.Enabled = enabled
             numMinCpuPercent.Enabled = enabled
             btnLowerPriority.Enabled = enabled
+            btnApplyAffinity.Enabled = enabled
+            btnDiagnostics.Enabled = enabled
             btnAddUserGame.Enabled = enabled
             btnRemoveUserGame.Enabled = enabled
             btnBrowseUserGame.Enabled = enabled
             txtUserGameExe.Enabled = enabled
             lstUserGameExes.Enabled = enabled
+            btnBenchmark.Enabled = enabled
+            chkBenchmarkGpu.Enabled = enabled
         End Sub
 
         Private Sub SetStatus(coreText As String)
@@ -833,7 +999,7 @@ Namespace VRAMCleanStarLite
         End Sub
 
         Private Async Function RunScanCoreAsync(keepInputsDisabled As Boolean) As Task(Of Boolean)
-            If _scanInProgress Then Return False
+            If _scanInProgress OrElse _benchmarkBusy Then Return False
             _scanInProgress = True
             Dim ok As Boolean = False
             Dim mode = GetSelectedScanMode()
@@ -886,7 +1052,7 @@ Namespace VRAMCleanStarLite
         End Function
 
         Private Async Sub RunQuickBoost()
-            If _quickBoostBusy OrElse _scanInProgress OrElse Not btnScan.Enabled Then Return
+            If _quickBoostBusy OrElse _scanInProgress OrElse _benchmarkBusy OrElse Not btnScan.Enabled Then Return
             _quickBoostBusy = True
             Try
                 Dim scanOk = Await RunScanCoreAsync(True)
@@ -895,7 +1061,8 @@ Namespace VRAMCleanStarLite
                 SetStatus("Quick Boost: Starte Session und senke Prioritäten...")
                 Dim sessionMsg As String = ""
                 If Not _booster.IsSessionActive AndAlso Not _booster.HasPendingActiveSessionFile() Then
-                    Dim startResult = Await Task.Run(Function() _booster.StartSession())
+                    Dim startSettings = _settings
+                    Dim startResult = Await Task.Run(Function() _booster.StartSession(startSettings))
                     If startResult.Success Then
                         sessionMsg = "Session: " & startResult.Message
                         If _settings.GameAboveNormalEnabled AndAlso _booster.IsSessionActive Then
@@ -1021,6 +1188,7 @@ Namespace VRAMCleanStarLite
             btnCloseSelected.Enabled = hasChecked
             btnCloseAll.Enabled = hasClosable
             btnLowerPriority.Enabled = btnScan.Enabled AndAlso (hasChecked OrElse hasClosable)
+            btnApplyAffinity.Enabled = btnScan.Enabled AndAlso _settings.BackgroundAffinityEnabled AndAlso (hasChecked OrElse hasClosable)
         End Sub
 
         Private Sub lvClosable_ItemChecked(sender As Object, e As ItemCheckedEventArgs)
@@ -1062,6 +1230,127 @@ Namespace VRAMCleanStarLite
                 UpdateSessionUi()
                 UpdateButtonStates()
             End Try
+        End Sub
+
+        Private Async Sub btnApplyAffinity_Click(sender As Object, e As EventArgs)
+            If Not _settings.BackgroundAffinityEnabled Then
+                SetStatus("Hintergrund-Affinität ist deaktiviert (Kontrollkästchen aktivieren).")
+                Return
+            End If
+            Dim candidates As New List(Of ProcessInfo)()
+            For Each item As ListViewItem In lvClosable.CheckedItems.Cast(Of ListViewItem)()
+                Dim p = TryCast(item.Tag, ProcessInfo)
+                If p IsNot Nothing Then candidates.Add(p)
+            Next
+            If candidates.Count = 0 AndAlso _lastScanResult IsNot Nothing Then
+                candidates.AddRange(_lastScanResult.ClosableProcesses)
+            End If
+            If candidates.Count = 0 Then
+                SetStatus("Bitte zuerst scannen oder schließbare Prozesse markieren.")
+                Return
+            End If
+
+            SetInputsEnabled(False)
+            btnCloseSelected.Enabled = False
+            btnCloseAll.Enabled = False
+            SetStatus("Begrenze Hintergrund-Affinität auf obere Kerne...")
+            Try
+                Dim effectiveSettings = _settings
+                Dim result = Await Task.Run(Function() _booster.ApplyBackgroundAffinity(candidates, effectiveSettings))
+                Dim msg = result.Message
+                If result.Errors.Count > 0 Then
+                    msg &= " | " & String.Join("; ", result.Errors.Take(3))
+                End If
+                SetStatus(msg)
+            Catch ex As Exception
+                SetStatus("Affinität Fehler: " & ex.Message)
+            Finally
+                SetInputsEnabled(True)
+                UpdateSessionUi()
+                UpdateButtonStates()
+            End Try
+        End Sub
+
+        Private Async Sub btnDiagnostics_Click(sender As Object, e As EventArgs)
+            If _diagnosticsBusy Then Return
+            _diagnosticsBusy = True
+            btnDiagnostics.Enabled = False
+            SetStatus("Erstelle System-Diagnose (nur lesend)...")
+            Try
+                Dim report = Await Task.Run(Function() SystemDiagnostics.BuildReport())
+                ShowDiagnosticsDialog(report)
+                SetStatus("System-Diagnose erstellt (nur lesend).")
+            Catch ex As Exception
+                SetStatus("Diagnose Fehler: " & ex.Message)
+            Finally
+                _diagnosticsBusy = False
+                btnDiagnostics.Enabled = True
+            End Try
+        End Sub
+
+        Private Sub ShowDiagnosticsDialog(report As String)
+            Using dlg As New Form()
+                dlg.Text = "System-Diagnose (nur lesend)"
+                dlg.StartPosition = FormStartPosition.CenterParent
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog
+                dlg.MaximizeBox = False
+                dlg.MinimizeBox = False
+                dlg.ShowIcon = False
+                dlg.ClientSize = New Size(720, 500)
+                dlg.BackColor = UiThemeHelper.ColorBg
+                dlg.ForeColor = UiThemeHelper.ColorTextPrimary
+                dlg.Font = UiThemeHelper.FontBody
+
+                Dim txt As New TextBox With {
+                    .Multiline = True,
+                    .ReadOnly = True,
+                    .ScrollBars = ScrollBars.Vertical,
+                    .WordWrap = True,
+                    .Text = report,
+                    .Location = New Point(12, 12),
+                    .Size = New Size(696, 430),
+                    .BackColor = UiThemeHelper.ColorCard,
+                    .ForeColor = UiThemeHelper.ColorTextPrimary,
+                    .BorderStyle = BorderStyle.FixedSingle,
+                    .Font = New Font("Consolas", 9.5F, FontStyle.Regular, GraphicsUnit.Point)
+                }
+                Dim btnCopy As New Button With {
+                    .Text = "Kopieren",
+                    .Location = New Point(468, 452),
+                    .Size = New Size(120, 36)
+                }
+                Dim btnClose As New Button With {
+                    .Text = "Schließen",
+                    .Location = New Point(600, 452),
+                    .Size = New Size(108, 36)
+                }
+                UiThemeHelper.StyleRoundedButton(btnCopy,
+                    UiThemeHelper.ColorAccentScan,
+                    UiThemeHelper.ColorAccentScanHover,
+                    UiThemeHelper.ColorAccentScanPressed)
+                UiThemeHelper.StyleRoundedButton(btnClose,
+                    Color.FromArgb(82, 82, 91),
+                    Color.FromArgb(63, 63, 70),
+                    Color.FromArgb(39, 39, 42))
+                btnCopy.Size = New Size(120, 36)
+                btnClose.Size = New Size(108, 36)
+                dlg.AcceptButton = btnClose
+                dlg.CancelButton = btnClose
+                AddHandler btnCopy.Click,
+                    Sub(s, ev)
+                        Try
+                            Clipboard.SetText(report)
+                            btnCopy.Text = "Kopiert"
+                        Catch ex As Exception
+                            MessageBox.Show(dlg, "Kopieren fehlgeschlagen: " & ex.Message, "Diagnose", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                        End Try
+                    End Sub
+                AddHandler btnClose.Click, Sub(s, ev) dlg.Close()
+                dlg.Controls.Add(txt)
+                dlg.Controls.Add(btnCopy)
+                dlg.Controls.Add(btnClose)
+                dlg.ShowDialog(Me)
+            End Using
         End Sub
 
         Private Async Sub btnCloseSelected_Click(sender As Object, e As EventArgs)
@@ -1147,7 +1436,8 @@ Namespace VRAMCleanStarLite
                     _autoSessionOwned = False
                     _noGameSince = Nothing
                 Else
-                    result = Await Task.Run(Function() _booster.StartSession())
+                    Dim startSettings = _settings
+                    result = Await Task.Run(Function() _booster.StartSession(startSettings))
                     If result.Success AndAlso _booster.IsSessionActive AndAlso _settings.GameAboveNormalEnabled Then
                         Dim gameSettings = _settings
                         Dim gameRes = Await Task.Run(Function() _booster.RaiseGamePriorities(gameSettings))
@@ -1174,7 +1464,7 @@ Namespace VRAMCleanStarLite
         End Sub
 
         Private Async Sub GamePollTimer_Tick(sender As Object, e As EventArgs)
-            If _pollBusy OrElse _scanInProgress OrElse _quickBoostBusy Then Return
+            If _pollBusy OrElse _scanInProgress OrElse _quickBoostBusy OrElse _benchmarkBusy Then Return
             If Not _settings.AutoSessionEnabled Then Return
             _pollBusy = True
             Try
@@ -1185,7 +1475,7 @@ Namespace VRAMCleanStarLite
                 If games IsNot Nothing AndAlso games.Count > 0 Then
                     _noGameSince = Nothing
                     If Not _booster.IsSessionActive AndAlso Not _booster.HasPendingActiveSessionFile() Then
-                        Dim startResult = Await Task.Run(Function() _booster.StartSession())
+                        Dim startResult = Await Task.Run(Function() _booster.StartSession(pollSettings))
                         If startResult.Success Then
                             _autoSessionOwned = True
                             Dim msg = "Auto-Session gestartet: " & startResult.Message & " | Spiel: " & games(0).NameKey
@@ -1305,8 +1595,24 @@ Namespace VRAMCleanStarLite
             End Try
         End Sub
 
-        Private Sub MainForm_FormClosing(sender As Object, e As FormClosingEventArgs)
+        ' Guard-Flags für asynchronen Close nach Session-Restore (kein UI-Freeze mehr)
+        Private _allowClose As Boolean
+        Private _closeRestoreRunning As Boolean
+
+        Private Async Sub MainForm_FormClosing(sender As Object, e As FormClosingEventArgs)
+            If _allowClose Then Return
+            If _benchmarkBusy Then
+                If _benchmarkCts IsNot Nothing AndAlso Not _benchmarkCts.IsCancellationRequested Then _benchmarkCts.Cancel()
+                e.Cancel = True
+                SetStatus("Benchmark wird abgebrochen – Session wird wiederhergestellt, bitte danach erneut schließen.")
+                Return
+            End If
             If Not _booster.IsSessionActive Then Return
+
+            If _closeRestoreRunning Then
+                e.Cancel = True
+                Return
+            End If
 
             Dim msg = "Game-Session ist noch aktiv (" & _booster.ActiveProfileName & ", vorher " & _booster.OriginalProfileName & ")." & Environment.NewLine & Environment.NewLine &
                 "Ja = Ausgangsprofil jetzt wiederherstellen und beenden." & Environment.NewLine &
@@ -1317,16 +1623,177 @@ Namespace VRAMCleanStarLite
                 e.Cancel = True
                 Return
             End If
-            If answer = DialogResult.Yes Then
-                Dim restored = _booster.RestoreSession()
+            If answer <> DialogResult.Yes Then Return
+
+            ' Ja: Restore asynchron; Formular bleibt offen, bis Restore + Timer-Deaktivierung fertig sind
+            e.Cancel = True
+            _closeRestoreRunning = True
+            If _gamePollTimer IsNot Nothing Then _gamePollTimer.Stop()
+            SetInputsEnabled(False)
+            SetStatus("Stelle Session wieder her und beende...")
+            Try
+                Dim restored = Await Task.Run(Function() _booster.RestoreSession())
+                Dim timerMsg As String = ""
+                TimerResolutionHelper.TryDeactivate(timerMsg)
+                _closeRestoreRunning = False
+
                 If Not restored.Success Then
+                    SetInputsEnabled(True)
                     MessageBox.Show("Ausgangsprofil konnte nicht wiederhergestellt werden:" & Environment.NewLine & restored.Message, "Game-Session", MessageBoxButtons.OK, MessageBoxIcon.Warning)
-                    e.Cancel = True
+                    SetStatus("Session-Restore fehlgeschlagen: " & restored.Message)
                     Return
                 End If
+
                 _booster.IsSessionActive = False
                 _autoSessionOwned = False
+                _allowClose = True
+                Me.Close()
+            Catch ex As Exception
+                _closeRestoreRunning = False
+                SetInputsEnabled(True)
+                MessageBox.Show("Session Restore Fehler: " & ex.Message, "Game-Session", MessageBoxButtons.OK, MessageBoxIcon.Error)
+            End Try
+        End Sub
+
+        ' ========== BENCHMARK / A-B-TEST ==========
+
+        Private Async Sub btnBenchmark_Click(sender As Object, e As EventArgs)
+            If _benchmarkBusy OrElse _scanInProgress OrElse _quickBoostBusy Then Return
+            _benchmarkBusy = True
+            _lastBenchmarkReport = ""
+            btnBenchmarkCopy.Text = "Report kopieren"
+            btnBenchmarkCopy.Enabled = False
+            _benchmarkCts = New CancellationTokenSource()
+            Dim token = _benchmarkCts.Token
+            Dim includeGpu = chkBenchmarkGpu.Checked
+            Dim settings = _settings
+            Dim canceled As Boolean = False
+            btnBenchmarkCancel.Enabled = True
+            SetInputsEnabled(False)
+            btnBenchmark.Enabled = False
+            chkBenchmarkGpu.Enabled = False
+            lblBenchmarkResult.Text = "Benchmark läuft: Baseline wird gemessen..."
+            Try
+                SetStatus("Benchmark: prüfe offene Alt-Session...")
+                If _booster.IsSessionActive Then
+                    Dim pre = Await Task.Run(Function() _booster.RestoreSession())
+                    _autoSessionOwned = False
+                    _noGameSince = Nothing
+                    If Not pre.Success Then Throw New InvalidOperationException("Vorhandene Session konnte nicht wiederhergestellt werden: " & pre.Message)
+                ElseIf _booster.HasPendingSessionFile() Then
+                    Dim pre = Await Task.Run(Function() _booster.RecoverStaleSession())
+                    If Not pre.Success Then Throw New InvalidOperationException("Offene Alt-Session konnte nicht wiederhergestellt werden: " & pre.Message)
+                End If
+                UpdateSessionUi()
+                token.ThrowIfCancellationRequested()
+
+                Dim overlays = Await Task.Run(Function() SystemDiagnostics.GetOverlayHints())
+                Dim diag = Await Task.Run(Function() SystemDiagnostics.BuildReport())
+                token.ThrowIfCancellationRequested()
+
+                ' 2. Baseline (ohne Boost)
+                SetStatus("Benchmark: Baseline-Messung (ohne Boost)...")
+                lblBenchmarkResult.Text = "Benchmark läuft: Baseline (CPU/RAM/GPU)..."
+                Dim baseline = Await BenchmarkRunner.MeasureBlockAsync("Baseline", includeGpu, False, diag, overlays, token)
+                BenchmarkStore.AppendRun(baseline)
+                token.ThrowIfCancellationRequested()
+
+                ' 3. Session-Boost aktivieren (Fehler nicht fatal: Boosted-Lauf mit Hinweis)
+                SetStatus("Benchmark: aktiviere Session-Boost...")
+                Dim startRes = Await Task.Run(Function() _booster.StartSession(settings))
+                Dim boostWarning As String = ""
+                If Not startRes.Success Then
+                    boostWarning = "Session-Boost nicht verfügbar: " & startRes.Message
+                End If
+                UpdateSessionUi()
+                token.ThrowIfCancellationRequested()
+
+                ' Boosted (mit Session-Boost, falls verfügbar)
+                SetStatus(If(String.IsNullOrEmpty(boostWarning), "Benchmark: Boosted-Messung (mit Session-Boost)...", "Benchmark: Boosted-Messung (Session-Boost nicht verfügbar)..."))
+                lblBenchmarkResult.Text = "Benchmark läuft: Boosted (CPU/RAM/GPU)..."
+                Dim boostActive = _booster.IsSessionActive OrElse TimerResolutionHelper.IsActive
+                Dim boosted = Await BenchmarkRunner.MeasureBlockAsync("Boosted", includeGpu, boostActive, diag, overlays, token)
+                If Not String.IsNullOrEmpty(boostWarning) Then
+                    boosted.ErrorMessage = If(String.IsNullOrEmpty(boosted.ErrorMessage), boostWarning, boostWarning & " | " & boosted.ErrorMessage)
+                End If
+                BenchmarkStore.AppendRun(boosted)
+                token.ThrowIfCancellationRequested()
+
+                Dim calibration = BenchmarkStore.LoadCalibration()
+                Dim comparison = BenchmarkMath.BuildComparison(baseline, boosted, calibration)
+                _lastBenchmarkReport = BenchmarkMath.BuildReportText(comparison)
+                Dim compact = BenchmarkMath.FormatCompact(comparison)
+                If Not String.IsNullOrEmpty(boostWarning) Then
+                    Dim warnShort = If(startRes.Message.Length > 36, startRes.Message.Substring(0, 33) & "...", startRes.Message)
+                    compact &= Environment.NewLine & "Hinweis: Session-Boost nicht verfügbar (" & warnShort & ")"
+                End If
+                lblBenchmarkResult.Text = compact
+                btnBenchmarkCopy.Enabled = True
+                SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark fertig: CPU {0:+0.0;-0.0;0.0}% | RAM {1:+0.0;-0.0;0.0}% | FPS {2:+0.0;-0.0;0.0}% | P99 {3:+0.0;-0.0;0.0}%",
+                    comparison.CpuDeltaPct, comparison.MemoryDeltaPct, comparison.FpsDeltaPct, comparison.P99DeltaPct))
+            Catch ex As OperationCanceledException
+                canceled = True
+            Catch ex As Exception
+                If token.IsCancellationRequested Then
+                    canceled = True
+                Else
+                    lblBenchmarkResult.Text = "Benchmark-Fehler: " & ex.Message
+                    SetStatus("Benchmark-Fehler: " & ex.Message)
+                End If
+            End Try
+
+            If canceled Then
+                lblBenchmarkResult.Text = "Benchmark abgebrochen (Session wird wiederhergestellt)."
+                SetStatus("Benchmark abgebrochen.")
             End If
+
+            ' 4. Session-Boost zwingend zurücknehmen (auch bei Abbruch/Fehler)
+            Try
+                If _booster.IsSessionActive OrElse _booster.HasPendingSessionFile() Then
+                    Dim rest = Await Task.Run(Function() _booster.RestoreSession())
+                    If Not rest.Success Then SetStatus("Benchmark: Session-Restore fehlgeschlagen: " & rest.Message)
+                End If
+            Catch ex As Exception
+                SetStatus("Benchmark: Session-Restore Fehler: " & ex.Message)
+            End Try
+            Dim timerMsg As String = ""
+            TimerResolutionHelper.TryDeactivate(timerMsg)
+
+            _autoSessionOwned = False
+            _noGameSince = Nothing
+            _benchmarkBusy = False
+            If _benchmarkCts IsNot Nothing Then
+                Try
+                    _benchmarkCts.Dispose()
+                Catch
+                End Try
+                _benchmarkCts = Nothing
+            End If
+            btnBenchmarkCancel.Enabled = False
+            SetInputsEnabled(True)
+            btnBenchmark.Enabled = True
+            chkBenchmarkGpu.Enabled = True
+            UpdateSessionUi()
+            UpdateButtonStates()
+        End Sub
+
+        Private Sub btnBenchmarkCancel_Click(sender As Object, e As EventArgs)
+            If _benchmarkCts IsNot Nothing AndAlso Not _benchmarkCts.IsCancellationRequested Then
+                _benchmarkCts.Cancel()
+                btnBenchmarkCancel.Enabled = False
+                SetStatus("Benchmark wird abgebrochen...")
+            End If
+        End Sub
+
+        Private Sub btnBenchmarkCopy_Click(sender As Object, e As EventArgs)
+            If String.IsNullOrEmpty(_lastBenchmarkReport) Then Return
+            Try
+                Clipboard.SetText(_lastBenchmarkReport)
+                btnBenchmarkCopy.Text = "Kopiert"
+                SetStatus("Benchmark-Report in die Zwischenablage kopiert.")
+            Catch ex As Exception
+                MessageBox.Show("Kopieren fehlgeschlagen: " & ex.Message, "Benchmark", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            End Try
         End Sub
 
         ' ========== CUSTOM PAINT EVENTS ==========

@@ -50,7 +50,9 @@ Namespace VRAMCleanStarLite
             Public Property TargetSchemeName As String = ""
             Public Property StartedAt As String = ""
             Public Property MachineName As String = ""
+            Public Property TimerResolution1ms As Boolean = False
             Public Property PriorityRestores As New List(Of PriorityRestoreEntry)()
+            Public Property AffinityRestores As New List(Of AffinityRestoreEntry)()
         End Class
 
         Public Class PriorityActionResult
@@ -60,6 +62,24 @@ Namespace VRAMCleanStarLite
             Public Property Failed As Integer = 0
             Public Property StateSaved As Boolean = True
             Public Property Message As String = ""
+            Public Property Errors As New List(Of String)()
+        End Class
+
+        Public Class AffinityActionResult
+            Public Property Changed As Integer = 0
+            Public Property AlreadyAtTarget As Integer = 0
+            Public Property Skipped As Integer = 0
+            Public Property Failed As Integer = 0
+            Public Property StateSaved As Boolean = True
+            Public Property Message As String = ""
+            Public Property Errors As New List(Of String)()
+        End Class
+
+        Public Class AffinityRestoreSummary
+            Public Property Total As Integer = 0
+            Public Property Restored As Integer = 0
+            Public Property Skipped As Integer = 0
+            Public Property Failed As Integer = 0
             Public Property Errors As New List(Of String)()
         End Class
 
@@ -82,6 +102,13 @@ Namespace VRAMCleanStarLite
             Public Property Proc As Process
             Public Property Request As PriorityChangeRequest
             Public Property Entry As PriorityRestoreEntry
+            Public Property IsNew As Boolean
+        End Class
+
+        Private Class AffinityCandidate
+            Public Property Proc As Process
+            Public Property Request As PriorityChangeRequest
+            Public Property Entry As AffinityRestoreEntry
             Public Property IsNew As Boolean
         End Class
 
@@ -226,6 +253,7 @@ Namespace VRAMCleanStarLite
             sb.Append("  ""TargetSchemeName"": """).Append(JsonEscape(state.TargetSchemeName)).AppendLine(""",")
             sb.Append("  ""StartedAt"": """).Append(JsonEscape(state.StartedAt)).AppendLine(""",")
             sb.Append("  ""MachineName"": """).Append(JsonEscape(state.MachineName)).AppendLine(""",")
+            sb.Append("  ""TimerResolution1ms"": ").Append(If(state.TimerResolution1ms, "true", "false")).AppendLine(",")
             sb.AppendLine("  ""PriorityRestores"": [")
             If state.PriorityRestores IsNot Nothing Then
                 For i As Integer = 0 To state.PriorityRestores.Count - 1
@@ -234,6 +262,18 @@ Namespace VRAMCleanStarLite
                     sb.Append(", ""NameKey"": """).Append(JsonEscape(entry.NameKey)).Append("""")
                     sb.Append(", ""OriginalPriority"": ").Append(entry.OriginalPriority.ToString(CultureInfo.InvariantCulture)).Append("}")
                     If i < state.PriorityRestores.Count - 1 Then sb.Append(",")
+                    sb.AppendLine()
+                Next
+            End If
+            sb.AppendLine("  ],")
+            sb.AppendLine("  ""AffinityRestores"": [")
+            If state.AffinityRestores IsNot Nothing Then
+                For i As Integer = 0 To state.AffinityRestores.Count - 1
+                    Dim entry = state.AffinityRestores(i)
+                    sb.Append("    {""Pid"": ").Append(entry.Pid.ToString(CultureInfo.InvariantCulture))
+                    sb.Append(", ""NameKey"": """).Append(JsonEscape(entry.NameKey)).Append("""")
+                    sb.Append(", ""OriginalAffinity"": ").Append(entry.OriginalAffinity.ToString(CultureInfo.InvariantCulture)).Append("}")
+                    If i < state.AffinityRestores.Count - 1 Then sb.Append(",")
                     sb.AppendLine()
                 Next
             End If
@@ -279,6 +319,43 @@ Namespace VRAMCleanStarLite
             Return result
         End Function
 
+        Private Shared Function ExtractJsonLong(json As String, key As String, defaultValue As Long) As Long
+            Dim pattern = """" & Regex.Escape(key) & """\s*:\s*(-?\d+)"
+            Dim m = Regex.Match(json, pattern)
+            If Not m.Success Then Return defaultValue
+            Dim value As Long
+            If Long.TryParse(m.Groups(1).Value, NumberStyles.Integer, CultureInfo.InvariantCulture, value) Then Return value
+            Return defaultValue
+        End Function
+
+        Private Shared Function ExtractAffinityRestores(json As String) As List(Of AffinityRestoreEntry)
+            Dim result As New List(Of AffinityRestoreEntry)()
+            If String.IsNullOrEmpty(json) Then Return result
+            Try
+                Dim keyMatch = Regex.Match(json, """AffinityRestores""\s*:\s*\[")
+                If Not keyMatch.Success Then Return result
+                Dim start = keyMatch.Index + keyMatch.Length
+                Dim closeIndex = json.IndexOf("]"c, start)
+                If closeIndex < 0 Then Return result
+                Dim content = json.Substring(start, closeIndex - start)
+                For Each m As Match In Regex.Matches(content, "\{[^{}]*\}")
+                    Dim obj = m.Value
+                    Dim pid = ExtractJsonInt(obj, "Pid", -1)
+                    Dim nameKey = SettingsStore.NormalizeProcessName(ExtractJsonString(obj, "NameKey"))
+                    Dim original = ExtractJsonLong(obj, "OriginalAffinity", 0L)
+                    If pid > 0 AndAlso Not String.IsNullOrEmpty(nameKey) AndAlso original <> 0L Then
+                        result.Add(New AffinityRestoreEntry With {
+                            .Pid = pid,
+                            .NameKey = nameKey,
+                            .OriginalAffinity = original
+                        })
+                    End If
+                Next
+            Catch
+            End Try
+            Return result
+        End Function
+
         Private Shared Function ParseStateJson(json As String) As SessionStateInfo
             Dim state As New SessionStateInfo()
             state.Active = ExtractJsonBool(json, "Active")
@@ -288,7 +365,9 @@ Namespace VRAMCleanStarLite
             state.TargetSchemeName = ExtractJsonString(json, "TargetSchemeName")
             state.StartedAt = ExtractJsonString(json, "StartedAt")
             state.MachineName = ExtractJsonString(json, "MachineName")
+            state.TimerResolution1ms = ExtractJsonBool(json, "TimerResolution1ms")
             state.PriorityRestores = ExtractPriorityRestores(json)
+            state.AffinityRestores = ExtractAffinityRestores(json)
             Return state
         End Function
 
@@ -499,13 +578,13 @@ Namespace VRAMCleanStarLite
             }
         End Function
 
-        Public Function StartSession() As BoostResult
+        Public Function StartSession(Optional settings As SettingsStore = Nothing) As BoostResult
             SyncLock SyncRoot
-                Return StartSessionCore()
+                Return StartSessionCore(settings)
             End SyncLock
         End Function
 
-        Private Function StartSessionCore() As BoostResult
+        Private Function StartSessionCore(Optional settings As SettingsStore = Nothing) As BoostResult
             If IsSessionActive Then
                 Dim activeMsg = "Game-Session ist bereits aktiv (" & ActiveProfileName & ")."
                 LastMessage = activeMsg
@@ -552,9 +631,14 @@ Namespace VRAMCleanStarLite
 
             Dim previous = ReadStateFile()
             Dim preservedPriorities As New List(Of PriorityRestoreEntry)()
+            Dim preservedAffinities As New List(Of AffinityRestoreEntry)()
             If previous IsNot Nothing AndAlso previous.PriorityRestores IsNot Nothing Then
                 preservedPriorities.AddRange(previous.PriorityRestores)
             End If
+            If previous IsNot Nothing AndAlso previous.AffinityRestores IsNot Nothing Then
+                preservedAffinities.AddRange(previous.AffinityRestores)
+            End If
+            Dim effectiveSettings = If(settings, SettingsStore.Load())
 
             Dim state As New SessionStateInfo With {
                 .Active = True,
@@ -564,7 +648,8 @@ Namespace VRAMCleanStarLite
                 .TargetSchemeName = targetName,
                 .StartedAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture),
                 .MachineName = Environment.MachineName,
-                .PriorityRestores = preservedPriorities
+                .PriorityRestores = preservedPriorities,
+                .AffinityRestores = preservedAffinities
             }
 
             ' Erst Zustand persistieren, dann umschalten: bei Absturz ist die Recovery bekannt.
@@ -574,7 +659,7 @@ Namespace VRAMCleanStarLite
 
             Dim apply = ApplyScheme(targetGuid, targetName)
             If Not apply.Success Then
-                If previous IsNot Nothing AndAlso (previous.Active OrElse (previous.PriorityRestores IsNot Nothing AndAlso previous.PriorityRestores.Count > 0)) Then
+                If previous IsNot Nothing AndAlso (previous.Active OrElse (previous.PriorityRestores IsNot Nothing AndAlso previous.PriorityRestores.Count > 0) OrElse (previous.AffinityRestores IsNot Nothing AndAlso previous.AffinityRestores.Count > 0)) Then
                     WriteStateFile(previous)
                 Else
                     DeleteStateFiles()
@@ -590,7 +675,19 @@ Namespace VRAMCleanStarLite
             OriginalProfileGuid = activeGuid
             OriginalProfileName = activeName
 
+            Dim timerMessage As String = ""
+            If effectiveSettings IsNot Nothing AndAlso effectiveSettings.SessionTimer1msEnabled Then
+                Dim timerOk = TimerResolutionHelper.TryActivate(timerMessage)
+                If timerOk Then
+                    state.TimerResolution1ms = True
+                    If Not WriteStateFile(state) Then
+                        timerMessage &= " (Timer-Hinweis konnte nicht gespeichert werden)"
+                    End If
+                End If
+            End If
+
             Dim msg = "Game-Session aktiv: " & targetName & " (vorher: " & activeName & ")"
+            If Not String.IsNullOrEmpty(timerMessage) Then msg &= " | " & timerMessage
             LastMessage = msg
             apply.Message = msg
             apply.OriginalProfileName = activeName
@@ -601,6 +698,7 @@ Namespace VRAMCleanStarLite
             Dim state = ReadStateFile()
             If state Is Nothing Then state = New SessionStateInfo()
             If state.PriorityRestores Is Nothing Then state.PriorityRestores = New List(Of PriorityRestoreEntry)()
+            If state.AffinityRestores Is Nothing Then state.AffinityRestores = New List(Of AffinityRestoreEntry)()
             state.Active = True
             state.OriginalSchemeGuid = OriginalProfileGuid
             state.OriginalSchemeName = OriginalProfileName
@@ -616,12 +714,15 @@ Namespace VRAMCleanStarLite
             Dim state = ReadStateFile()
             If state Is Nothing Then state = New SessionStateInfo()
             If state.PriorityRestores Is Nothing Then state.PriorityRestores = New List(Of PriorityRestoreEntry)()
+            If state.AffinityRestores Is Nothing Then state.AffinityRestores = New List(Of AffinityRestoreEntry)()
             Return state
         End Function
 
         Private Shared Function PersistState(state As SessionStateInfo) As Boolean
             If state Is Nothing Then Return False
-            If Not state.Active AndAlso (state.PriorityRestores Is Nothing OrElse state.PriorityRestores.Count = 0) Then
+            Dim hasPriorities = state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
+            Dim hasAffinities = state.AffinityRestores IsNot Nothing AndAlso state.AffinityRestores.Count > 0
+            If Not state.Active AndAlso Not hasPriorities AndAlso Not hasAffinities Then
                 DeleteStateFiles()
                 Return True
             End If
@@ -681,6 +782,50 @@ Namespace VRAMCleanStarLite
             Return summary
         End Function
 
+        Private Shared Function FindAffinityEntry(list As List(Of AffinityRestoreEntry), pid As Integer, nameKey As String) As AffinityRestoreEntry
+            If list Is Nothing Then Return Nothing
+            For Each entry In list
+                If entry.Pid = pid AndAlso String.Equals(entry.NameKey, nameKey, StringComparison.OrdinalIgnoreCase) Then Return entry
+            Next
+            Return Nothing
+        End Function
+
+        Private Shared Function RestoreAffinityEntries(entries As List(Of AffinityRestoreEntry)) As AffinityRestoreSummary
+            Dim summary As New AffinityRestoreSummary()
+            If entries Is Nothing Then Return summary
+            For Each entry In entries
+                summary.Total += 1
+                Dim proc As Process = Nothing
+                Try
+                    proc = Process.GetProcessById(entry.Pid)
+                    Dim currentKey = SettingsStore.NormalizeProcessName(SafeProcessName(proc))
+                    If Not String.IsNullOrEmpty(entry.NameKey) AndAlso Not String.Equals(entry.NameKey, currentKey, StringComparison.OrdinalIgnoreCase) Then
+                        summary.Skipped += 1
+                        Continue For
+                    End If
+                    If entry.OriginalAffinity = 0 Then
+                        summary.Skipped += 1
+                        Continue For
+                    End If
+                    proc.ProcessorAffinity = New IntPtr(entry.OriginalAffinity)
+                    summary.Restored += 1
+                Catch ex As ArgumentException
+                    summary.Skipped += 1
+                Catch ex As InvalidOperationException
+                    summary.Skipped += 1
+                Catch ex As System.ComponentModel.Win32Exception
+                    summary.Failed += 1
+                    summary.Errors.Add(String.Format("{0} (PID {1}): {2}", entry.NameKey, entry.Pid, ex.Message))
+                Catch ex As Exception
+                    summary.Failed += 1
+                    summary.Errors.Add(String.Format("{0} (PID {1}): {2}", entry.NameKey, entry.Pid, ex.Message))
+                Finally
+                    If proc IsNot Nothing Then proc.Dispose()
+                End Try
+            Next
+            Return summary
+        End Function
+
         Private Function RestoreFromState(state As SessionStateInfo) As BoostResult
             If state Is Nothing Then
                 Return New BoostResult With {
@@ -691,7 +836,8 @@ Namespace VRAMCleanStarLite
             End If
             Dim hasPower = state.Active
             Dim hasPriority = state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
-            If Not hasPower AndAlso Not hasPriority Then
+            Dim hasAffinity = state.AffinityRestores IsNot Nothing AndAlso state.AffinityRestores.Count > 0
+            If Not hasPower AndAlso Not hasPriority AndAlso Not hasAffinity Then
                 Return New BoostResult With {
                     .Success = True,
                     .Status = "Keine Session",
@@ -723,11 +869,16 @@ Namespace VRAMCleanStarLite
             End If
 
             Dim prio = RestorePriorityEntries(state.PriorityRestores)
+            Dim aff = RestoreAffinityEntries(state.AffinityRestores)
             Dim parts As New List(Of String)()
             If hasPower Then parts.Add("Ausgangs-Energieprofil wiederhergestellt: " & powerName)
             If prio.Total > 0 Then
                 parts.Add(String.Format(CultureInfo.InvariantCulture, "Prioritäten wiederhergestellt: {0}, übersprungen: {1}, Fehler: {2}",
                     prio.Restored, prio.Skipped, prio.Failed))
+            End If
+            If aff.Total > 0 Then
+                parts.Add(String.Format(CultureInfo.InvariantCulture, "Affinität wiederhergestellt: {0}, übersprungen: {1}, Fehler: {2}",
+                    aff.Restored, aff.Skipped, aff.Failed))
             End If
             Dim msg = If(parts.Count > 0, String.Join(" | ", parts), "Wiederhergestellt.")
             LastMessage = msg
@@ -751,7 +902,8 @@ Namespace VRAMCleanStarLite
 
                 Dim hasPower = state IsNot Nothing AndAlso state.Active
                 Dim hasPriority = state IsNot Nothing AndAlso state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
-                If state Is Nothing OrElse (Not hasPower AndAlso Not hasPriority) Then
+                Dim hasAffinity = state IsNot Nothing AndAlso state.AffinityRestores IsNot Nothing AndAlso state.AffinityRestores.Count > 0
+                If state Is Nothing OrElse (Not hasPower AndAlso Not hasPriority AndAlso Not hasAffinity) Then
                     DeleteStateFiles()
                     Dim msg = "Keine aktive Game-Session vorhanden."
                     LastMessage = msg
@@ -769,6 +921,9 @@ Namespace VRAMCleanStarLite
                     ActiveProfileName = ""
                     OriginalProfileGuid = ""
                     OriginalProfileName = ""
+                    Dim timerMsg As String = ""
+                    TimerResolutionHelper.TryDeactivate(timerMsg)
+                    If Not String.IsNullOrEmpty(timerMsg) Then restore.Message &= " | " & timerMsg
                     DeleteStateFiles()
                 End If
                 LastMessage = restore.Message
@@ -789,7 +944,8 @@ Namespace VRAMCleanStarLite
                 Dim state = ReadStateFile()
                 Dim hasPower = state IsNot Nothing AndAlso state.Active
                 Dim hasPriority = state IsNot Nothing AndAlso state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
-                If state Is Nothing OrElse (Not hasPower AndAlso Not hasPriority) Then
+                Dim hasAffinity = state IsNot Nothing AndAlso state.AffinityRestores IsNot Nothing AndAlso state.AffinityRestores.Count > 0
+                If state Is Nothing OrElse (Not hasPower AndAlso Not hasPriority AndAlso Not hasAffinity) Then
                     DeleteStateFiles()
                     Return New BoostResult With {
                         .Success = True,
@@ -800,8 +956,23 @@ Namespace VRAMCleanStarLite
 
                 Dim restore = RestoreFromState(state)
                 If restore.Success Then
-                    restore.Status = If(hasPower, "Wiederhergestellt (Absturz-Session)", "Wiederhergestellt (Prioritäten)")
-                    restore.Message = "Offene Boost-Session wiederhergestellt: " & restore.Message
+                    If hasPower Then
+                        restore.Status = "Wiederhergestellt (Absturz-Session)"
+                    ElseIf hasPriority AndAlso hasAffinity Then
+                        restore.Status = "Wiederhergestellt (Prioritäten/Affinität)"
+                    ElseIf hasAffinity Then
+                        restore.Status = "Wiederhergestellt (Affinität)"
+                    Else
+                        restore.Status = "Wiederhergestellt (Prioritäten)"
+                    End If
+                    Dim recoveryHint = ""
+                    If state.TimerResolution1ms Then
+                        recoveryHint = " | Hinweis: 1-ms-Timer war im vorherigen Lauf aktiv; Windows hat die Anforderung beim Prozessende freigegeben."
+                    End If
+                    Dim timerMsg As String = ""
+                    TimerResolutionHelper.TryDeactivate(timerMsg)
+                    If Not String.IsNullOrEmpty(timerMsg) Then recoveryHint &= " | " & timerMsg
+                    restore.Message = "Offene Boost-Session wiederhergestellt: " & restore.Message & recoveryHint
                     DeleteStateFiles()
                 End If
                 LastMessage = restore.Message
@@ -994,6 +1165,184 @@ Namespace VRAMCleanStarLite
             End SyncLock
         End Function
 
+        Public Function ApplyBackgroundAffinity(processes As IEnumerable(Of ProcessInfo), Optional settings As SettingsStore = Nothing) As AffinityActionResult
+            SyncLock SyncRoot
+                Dim res As New AffinityActionResult()
+                Dim effective = If(settings, SettingsStore.Load())
+                If Not effective.BackgroundAffinityEnabled Then
+                    res.Message = "Hintergrund-Affinität ist deaktiviert."
+                    Return res
+                End If
+                Dim coreCount = Environment.ProcessorCount
+                If coreCount <= 4 Then
+                    res.Message = "Affinität nicht angewendet: 4 oder weniger logische Kerne (obere Kernhälfte nicht sinnvoll nutzbar)."
+                    Return res
+                End If
+                Dim mask = ProcessScanner.GetBackgroundAffinityMask()
+                If mask = 0 Then
+                    res.Message = "Affinität nicht angewendet: keine gültige Kernmaske (nur 5-64 Kerne unterstützt)."
+                    Return res
+                End If
+
+                Dim state = GetStateForUpdate()
+                If state.AffinityRestores Is Nothing Then state.AffinityRestores = New List(Of AffinityRestoreEntry)()
+                Dim candidates As New List(Of AffinityCandidate)()
+                Dim newEntries As New List(Of AffinityRestoreEntry)()
+                Dim seen As New HashSet(Of Integer)()
+                Dim currentPid = Process.GetCurrentProcess().Id
+
+                If processes IsNot Nothing Then
+                    For Each p In processes
+                        If p Is Nothing OrElse p.Pid <= 0 Then Continue For
+                        If p.Pid = currentPid OrElse ProcessScanner.IsOwnProcess(p.Pid) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+                        If Not seen.Add(p.Pid) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+                        If p.IsWhitelisted OrElse effective.IsWhitelisted(p.NameKey) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+                        If p.Category = "Protected" OrElse Not String.IsNullOrEmpty(p.Reason) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+                        If p.IsGameProcess OrElse p.IsUserGame OrElse effective.IsUserGame(p.NameKey) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+                        If ProcessScanner.IsGameForSettings(p.NameKey, p.Path, effective, p.VRAM_MB) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+                        If ProcessScanner.IsProtectedProcess(p.NameKey, p.Path) Then
+                            res.Skipped += 1
+                            Continue For
+                        End If
+
+                        Dim proc As Process = Nothing
+                        Try
+                            proc = Process.GetProcessById(p.Pid)
+                            Dim currentKey = SettingsStore.NormalizeProcessName(SafeProcessName(proc))
+                            If Not String.IsNullOrEmpty(p.NameKey) AndAlso Not String.Equals(p.NameKey, currentKey, StringComparison.OrdinalIgnoreCase) Then
+                                res.Skipped += 1
+                                proc.Dispose()
+                                Continue For
+                            End If
+                            Dim currentAffinity = proc.ProcessorAffinity.ToInt64()
+                            If currentAffinity = mask Then
+                                res.AlreadyAtTarget += 1
+                                proc.Dispose()
+                                Continue For
+                            End If
+                            Dim entry = FindAffinityEntry(state.AffinityRestores, p.Pid, currentKey)
+                            Dim isNew As Boolean = False
+                            If entry Is Nothing Then
+                                entry = New AffinityRestoreEntry With {
+                                    .Pid = p.Pid,
+                                    .NameKey = If(String.IsNullOrEmpty(currentKey), p.NameKey, currentKey),
+                                    .OriginalAffinity = currentAffinity
+                                }
+                                state.AffinityRestores.Add(entry)
+                                newEntries.Add(entry)
+                                isNew = True
+                            End If
+                            candidates.Add(New AffinityCandidate With {
+                                .Proc = proc,
+                                .Request = New PriorityChangeRequest With {.Pid = p.Pid, .NameKey = entry.NameKey},
+                                .Entry = entry,
+                                .IsNew = isNew
+                            })
+                        Catch ex As ArgumentException
+                            res.Skipped += 1
+                            If proc IsNot Nothing Then proc.Dispose()
+                        Catch ex As InvalidOperationException
+                            res.Skipped += 1
+                            If proc IsNot Nothing Then proc.Dispose()
+                        Catch ex As System.ComponentModel.Win32Exception
+                            res.Failed += 1
+                            res.Errors.Add(String.Format("{0} (PID {1}): {2}", p.NameKey, p.Pid, ex.Message))
+                            If proc IsNot Nothing Then proc.Dispose()
+                        Catch ex As Exception
+                            res.Failed += 1
+                            res.Errors.Add(String.Format("{0} (PID {1}): {2}", p.NameKey, p.Pid, ex.Message))
+                            If proc IsNot Nothing Then proc.Dispose()
+                        End Try
+                    Next
+                End If
+
+                If candidates.Count = 0 Then
+                    res.Message = String.Format(CultureInfo.InvariantCulture, "Affinität: 0, bereits gesetzt: {0}, übersprungen: {1}, Fehler: {2}",
+                        res.AlreadyAtTarget, res.Skipped, res.Failed)
+                    Return res
+                End If
+
+                If newEntries.Count > 0 Then
+                    If Not PersistState(state) Then
+                        For Each entry In newEntries
+                            state.AffinityRestores.Remove(entry)
+                        Next
+                        For Each c In candidates
+                            Try
+                                c.Proc.Dispose()
+                            Catch
+                            End Try
+                        Next
+                        res.StateSaved = False
+                        res.Failed += candidates.Count
+                        res.Errors.Add("session_state.json konnte nicht geschrieben werden; Affinität unverändert.")
+                        res.Message = "session_state.json konnte nicht geschrieben werden; Affinität unverändert."
+                        Return res
+                    End If
+                End If
+
+                Dim dirty As Boolean = False
+                For Each c In candidates
+                    Try
+                        c.Proc.ProcessorAffinity = New IntPtr(mask)
+                        res.Changed += 1
+                    Catch ex As Exception
+                        res.Failed += 1
+                        res.Errors.Add(String.Format("{0} (PID {1}): {2}", If(c.Request.NameKey, "?"), c.Request.Pid, ex.Message))
+                        If c.IsNew Then
+                            state.AffinityRestores.Remove(c.Entry)
+                            dirty = True
+                        End If
+                    Finally
+                        Try
+                            c.Proc.Dispose()
+                        Catch
+                        End Try
+                    End Try
+                Next
+                If dirty Then
+                    If Not PersistState(state) Then res.StateSaved = False
+                End If
+                Dim coreLabel = (coreCount \ 2).ToString(CultureInfo.InvariantCulture) & "-" & (coreCount - 1).ToString(CultureInfo.InvariantCulture)
+                res.Message = String.Format(CultureInfo.InvariantCulture, "Affinität auf obere Kerne ({0}) gesetzt: {1}, bereits gesetzt: {2}, übersprungen: {3}, Fehler: {4}",
+                    coreLabel, res.Changed, res.AlreadyAtTarget, res.Skipped, res.Failed)
+                Return res
+            End SyncLock
+        End Function
+
+        Public Shared Function GetActivePowerPlanSummary() As String
+            Try
+                Dim guid = ""
+                Dim name = ""
+                Dim err = ""
+                If TryGetActiveScheme(guid, name, err) Then
+                    If String.IsNullOrWhiteSpace(name) Then name = guid
+                    Return name & " [" & guid & "]"
+                End If
+                Return "nicht ermittelbar (" & err & ")"
+            Catch ex As Exception
+                Return "nicht ermittelbar (" & ex.Message & ")"
+            End Try
+        End Function
+
         Public Function GetSessionStateSnapshot() As SessionStateInfo
             If IsSessionActive Then Return BuildLiveState()
             Return ReadStateFile()
@@ -1004,7 +1353,8 @@ Namespace VRAMCleanStarLite
             Dim state = ReadStateFile()
             If state Is Nothing Then Return False
             If state.Active Then Return True
-            Return state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0
+            If state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0 Then Return True
+            Return state.AffinityRestores IsNot Nothing AndAlso state.AffinityRestores.Count > 0
         End Function
 
         Public Function HasPendingActiveSessionFile() As Boolean
@@ -1062,14 +1412,25 @@ Namespace VRAMCleanStarLite
 
         Public Function GetSessionSummaryText() As String
             If IsSessionActive Then
-                Return "Game-Session: AKTIV (" & ActiveProfileName & ", vorher " & OriginalProfileName & ")"
+                Dim text = "Game-Session: AKTIV (" & ActiveProfileName & ", vorher " & OriginalProfileName & ")"
+                If TimerResolutionHelper.IsActive Then text &= " | Timer 1 ms aktiv"
+                Return text
             End If
             Dim state = ReadStateFile()
             If state IsNot Nothing AndAlso state.Active Then
                 Return "Game-Session: offene Session gefunden (" & state.TargetSchemeName & ")"
             End If
-            If state IsNot Nothing AndAlso state.PriorityRestores IsNot Nothing AndAlso state.PriorityRestores.Count > 0 Then
-                Return "Game-Session: inaktiv | Prioritäten gesenkt: " & state.PriorityRestores.Count.ToString(CultureInfo.InvariantCulture) & " (wiederherstellbar)"
+            Dim prioCount As Integer = 0
+            Dim affCount As Integer = 0
+            If state IsNot Nothing Then
+                If state.PriorityRestores IsNot Nothing Then prioCount = state.PriorityRestores.Count
+                If state.AffinityRestores IsNot Nothing Then affCount = state.AffinityRestores.Count
+            End If
+            If prioCount > 0 OrElse affCount > 0 Then
+                Dim parts As New List(Of String)()
+                If prioCount > 0 Then parts.Add("Prioritäten gesenkt: " & prioCount.ToString(CultureInfo.InvariantCulture))
+                If affCount > 0 Then parts.Add("Affinität gesetzt: " & affCount.ToString(CultureInfo.InvariantCulture))
+                Return "Game-Session: inaktiv | " & String.Join(", ", parts) & " (wiederherstellbar)"
             End If
             Return "Game-Session: inaktiv"
         End Function

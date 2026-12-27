@@ -24,6 +24,8 @@ Namespace VRAMCleanStarLite
         Public Property AutoSessionEnabled As Boolean = False
         Public Property QuickBoostHotkeyEnabled As Boolean = False
         Public Property GameAboveNormalEnabled As Boolean = False
+        Public Property SessionTimer1msEnabled As Boolean = False
+        Public Property BackgroundAffinityEnabled As Boolean = False
         Public Property UserWhitelist As New List(Of String)()
         Public Property UserBlacklist As New List(Of String)()
         Public Property UserGameExes As New List(Of String)()
@@ -198,6 +200,8 @@ Namespace VRAMCleanStarLite
             AutoSessionEnabled = ExtractBool(json, "AutoSessionEnabled", AutoSessionEnabled)
             QuickBoostHotkeyEnabled = ExtractBool(json, "QuickBoostHotkeyEnabled", QuickBoostHotkeyEnabled)
             GameAboveNormalEnabled = ExtractBool(json, "GameAboveNormalEnabled", GameAboveNormalEnabled)
+            SessionTimer1msEnabled = ExtractBool(json, "SessionTimer1msEnabled", SessionTimer1msEnabled)
+            BackgroundAffinityEnabled = ExtractBool(json, "BackgroundAffinityEnabled", BackgroundAffinityEnabled)
             UserWhitelist = ExtractStringArray(json, "UserWhitelist")
             UserBlacklist = ExtractStringArray(json, "UserBlacklist")
             UserGameExes = ExtractStringArray(json, "UserGameExes")
@@ -214,6 +218,8 @@ Namespace VRAMCleanStarLite
             sb.Append("  ""AutoSessionEnabled"": ").Append(If(AutoSessionEnabled, "true", "false")).AppendLine(",")
             sb.Append("  ""QuickBoostHotkeyEnabled"": ").Append(If(QuickBoostHotkeyEnabled, "true", "false")).AppendLine(",")
             sb.Append("  ""GameAboveNormalEnabled"": ").Append(If(GameAboveNormalEnabled, "true", "false")).AppendLine(",")
+            sb.Append("  ""SessionTimer1msEnabled"": ").Append(If(SessionTimer1msEnabled, "true", "false")).AppendLine(",")
+            sb.Append("  ""BackgroundAffinityEnabled"": ").Append(If(BackgroundAffinityEnabled, "true", "false")).AppendLine(",")
             sb.Append("  ""UserWhitelist"": ").Append(BuildStringArrayJson(UserWhitelist)).AppendLine(",")
             sb.Append("  ""UserBlacklist"": ").Append(BuildStringArrayJson(UserBlacklist)).AppendLine(",")
             sb.Append("  ""UserGameExes"": ").Append(BuildStringArrayJson(UserGameExes)).AppendLine()

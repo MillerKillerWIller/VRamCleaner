@@ -447,15 +447,35 @@ Namespace VRAMCleanStarLite
             TextRenderer.DrawText(e.Graphics, subItem.Text, FontBody, textRect, textColor, textFormat)
         End Sub
 
+        ' Cursorposition wird pro Paint-Burst (<=30 ms) nur einmal per P/Invoke gelesen;
+        ' PointToClient (Rechenoperation) bleibt pro Zelle. Owner-Draw hat kein
+        ' "pro Durchlauf"-Event, daher Zeit-Cache.
+        Private Shared _cursorScreenPos As Point
+        Private Shared _cursorPosTick As Integer = -10000
+
         ' Prüft ob Maus über Item
         Private Shared Function IsMouseOverItem(lv As ListView, bounds As Rectangle) As Boolean
             Try
-                Dim pt = lv.PointToClient(Cursor.Position)
+                Dim now = Environment.TickCount
+                If now - _cursorPosTick >= 30 Then
+                    _cursorScreenPos = Cursor.Position
+                    _cursorPosTick = now
+                End If
+                Dim pt = lv.PointToClient(_cursorScreenPos)
                 Return bounds.Contains(pt)
             Catch
                 Return False
             End Try
         End Function
+
+        ' Fixe GDI-Objekte fuer die Checkbox: einmal erzeugt, app-weit wiederverwendet
+        ' (wie die statischen Fonts oben). Nie pro Paint neu erzeugen/disposen.
+        Private Shared ReadOnly CheckBoxBgBrush As New SolidBrush(ColorCheckBoxBg)
+        Private Shared ReadOnly CheckBoxBorderPen As New Pen(ColorCheckBoxBorder, 2F)
+        Private Shared ReadOnly CheckBoxCheckedBorderPen As New Pen(ColorCheckBoxCheck, 2F)
+        Private Shared ReadOnly CheckBoxCheckPen As New Pen(ColorCheckBoxCheck, 2.5F)
+        ' Hak-Offsets relativ zur Checkbox-Ecke (Box ist 18x18)
+        Private Shared ReadOnly CheckBoxCheckOffsets As Point() = {New Point(4, 9), New Point(8, 13), New Point(14, 3)}
 
         ' Checkbox zeichnen
         Private Shared Sub DrawCheckBox(g As Graphics, bounds As Rectangle, checked As Boolean, selected As Boolean)
@@ -464,29 +484,21 @@ Namespace VRAMCleanStarLite
             Dim boxY = bounds.Top + (bounds.Height - boxSize) \ 2
             Dim boxRect = New Rectangle(boxX, boxY, boxSize, boxSize)
 
-            ' Hintergrund
-            Using bgBrush = New SolidBrush(ColorCheckBoxBg)
-                g.SmoothingMode = SmoothingMode.AntiAlias
-                g.FillRectangle(bgBrush, boxRect)
-            End Using
+            g.SmoothingMode = SmoothingMode.AntiAlias
 
-            ' Rahmen
-            Using pen = New Pen(If(checked, ColorCheckBoxCheck, ColorCheckBoxBorder), 2)
-                g.SmoothingMode = SmoothingMode.AntiAlias
-                g.DrawRectangle(pen, boxRect.X, boxRect.Y, boxRect.Width - 1, boxRect.Height - 1)
-            End Using
+            ' Hintergrund
+            g.FillRectangle(CheckBoxBgBrush, boxRect)
+
+            ' Rahmen (checked-Rahmen ist farbig wie vorher)
+            g.DrawRectangle(If(checked, CheckBoxCheckedBorderPen, CheckBoxBorderPen), boxRect.X, boxRect.Y, boxRect.Width - 1, boxRect.Height - 1)
 
             ' Haken
             If checked Then
-                Using pen = New Pen(ColorCheckBoxCheck, 2.5F)
-                    g.SmoothingMode = SmoothingMode.AntiAlias
-                    Dim pts = New Point() {
-                        New Point(boxRect.Left + 4, boxRect.Top + boxRect.Height \ 2),
-                        New Point(boxRect.Left + boxRect.Width \ 2 - 1, boxRect.Bottom - 5),
-                        New Point(boxRect.Right - 4, boxRect.Top + 3)
-                    }
-                    g.DrawLines(pen, pts)
-                End Using
+                Dim pts(CheckBoxCheckOffsets.Length - 1) As Point
+                For i As Integer = 0 To CheckBoxCheckOffsets.Length - 1
+                    pts(i) = New Point(boxRect.Left + CheckBoxCheckOffsets(i).X, boxRect.Top + CheckBoxCheckOffsets(i).Y)
+                Next
+                g.DrawLines(CheckBoxCheckPen, pts)
             End If
         End Sub
 

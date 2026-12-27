@@ -33,6 +33,12 @@ Namespace VRAMCleanStarLite
         Public Property OriginalPriority As Integer
     End Class
 
+    Public Class AffinityRestoreEntry
+        Public Property Pid As Integer
+        Public Property NameKey As String
+        Public Property OriginalAffinity As Long
+    End Class
+
     Public Class ScanResult
         Public Property ClosableProcesses As New List(Of ProcessInfo)
         Public Property ProtectedProcesses As New List(Of ProcessInfo)

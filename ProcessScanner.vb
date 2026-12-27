@@ -121,6 +121,7 @@ Namespace VRAMCleanStarLite
         Public Class RunningGameInfo
             Public Property Pid As Integer
             Public Property NameKey As String
+            Public Property Path As String = ""
         End Class
 
         Private Shared ReadOnly OwnProcessIds As New HashSet(Of Integer)
@@ -392,6 +393,30 @@ Namespace VRAMCleanStarLite
             Return IsGame(nameKey, path, vramMB)
         End Function
 
+        Public Shared Function GetBackgroundAffinityMask() As Long
+            Dim coreCount = Environment.ProcessorCount
+            If coreCount <= 4 OrElse coreCount > 64 Then Return 0
+            Dim firstCore = coreCount \ 2
+            Dim mask As Long = 0
+            For core As Integer = firstCore To coreCount - 1
+                mask = mask Or (1L << core)
+            Next
+            Return mask
+        End Function
+
+        Public Shared Function IsProtectedProcess(nameKey As String, path As String) As Boolean
+            Return IsProtected(nameKey, path)
+        End Function
+
+        Public Shared Function IsOwnProcess(pid As Integer) As Boolean
+            If pid <= 0 Then Return False
+            Try
+                If pid = Process.GetCurrentProcess().Id Then Return True
+            Catch
+            End Try
+            Return OwnProcessIds.Contains(pid)
+        End Function
+
         Public Shared Function FindRunningGames(settings As SettingsStore) As List(Of RunningGameInfo)
             Dim result As New List(Of RunningGameInfo)()
             Dim effective = If(settings, SettingsStore.Load())
@@ -404,12 +429,12 @@ Namespace VRAMCleanStarLite
                     If String.IsNullOrEmpty(nameKey) Then Continue For
                     If IsProtected(nameKey, "") Then Continue For
                     If effective.IsUserGame(nameKey) Then
-                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey})
+                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey, .Path = SafeGetProcessPath(p)})
                         Continue For
                     End If
                     If Not effective.AutoGameDetectEnabled Then Continue For
                     If GameNames.Contains(nameKey) Then
-                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey})
+                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey, .Path = SafeGetProcessPath(p)})
                         Continue For
                     End If
                     Dim hasWindow As Boolean = False
@@ -420,7 +445,7 @@ Namespace VRAMCleanStarLite
                     If Not hasWindow Then Continue For
                     Dim path = SafeGetProcessPath(p)
                     If Not String.IsNullOrEmpty(path) AndAlso IsGame(nameKey, path, 0) Then
-                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey})
+                        result.Add(New RunningGameInfo With {.Pid = pid, .NameKey = nameKey, .Path = path})
                     End If
                 Catch
                 Finally
@@ -462,20 +487,35 @@ Namespace VRAMCleanStarLite
             Return False
         End Function
 
+        ' Eine WMI-Query fuer alle Prozesse; die Elternkette wird danach im RAM traversiert.
+        ' OwnProcessIds ist selbst ein HashSet(Of Integer) und dient gleichzeitig als Zyklus-Schutz.
         Private Shared Sub BuildOwnProcessChain(pid As Integer)
             If pid <= 0 OrElse OwnProcessIds.Contains(pid) Then Return
-            OwnProcessIds.Add(pid)
 
             Try
-                Dim query = String.Format("SELECT ParentProcessId FROM Win32_Process WHERE ProcessId = {0}", pid)
+                Dim parentMap As New Dictionary(Of Integer, Integer)()
+                Dim query = "SELECT ProcessId, ParentProcessId FROM Win32_Process"
                 Using searcher As New ManagementObjectSearcher(query)
                     For Each obj In searcher.Get()
-                        Dim parentId = Convert.ToInt32(obj("ParentProcessId"))
-                        If parentId > 0 AndAlso Not OwnProcessIds.Contains(parentId) Then
-                            BuildOwnProcessChain(parentId)
-                        End If
+                        Try
+                            Dim procId = Convert.ToInt32(obj("ProcessId"))
+                            Dim parentValue = obj("ParentProcessId")
+                            If procId <= 0 Then Continue For
+                            If parentValue Is DBNull.Value Then Continue For
+                            Dim parentId = Convert.ToInt32(parentValue)
+                            If parentId > 0 Then parentMap(procId) = parentId
+                        Catch
+                        End Try
                     Next
                 End Using
+
+                Dim current = pid
+                Do While current > 0 AndAlso Not OwnProcessIds.Contains(current)
+                    OwnProcessIds.Add(current)
+                    Dim parentId As Integer = 0
+                    If Not parentMap.TryGetValue(current, parentId) Then Exit Do
+                    current = parentId
+                Loop
             Catch
             End Try
         End Sub
@@ -563,30 +603,48 @@ Namespace VRAMCleanStarLite
             Return adapters
         End Function
 
+        ' Compiled-Regex + ein PDH-Durchlauf (ReadCategory) statt eines Counter-Objekts pro Instance
+        Private Shared ReadOnly GpuInstanceRegex As New Regex("pid_(\d+)_luid_", RegexOptions.Compiled)
+
         Private Shared Function GetGpuProcessMemory() As Dictionary(Of Integer, Long)
             Dim result As New Dictionary(Of Integer, Long)()
 
             Try
                 If Not PerformanceCounterCategory.Exists("GPU Process Memory") Then Return result
 
-                Dim category = New PerformanceCounterCategory("GPU Process Memory")
-                Dim instanceNames = category.GetInstanceNames()
-                For Each instanceName In instanceNames
+                ' Ein einziger Collection-Aufruf liefert alle Instanzen. ReadCategory gruppiert
+                ' nach Countername; der Dedicated-Usage-Zweig wird case-insensitive gesucht.
+                ' Non-generisch treaten: vermeidet typisierte Zugriffprobleme auf den internen
+                ' InstanceDataCollection-Wert von ReadCategory().
+                Dim category As New PerformanceCounterCategory("GPU Process Memory")
+                Dim counterDict As System.Collections.IDictionary = DirectCast(category.ReadCategory(), System.Collections.IDictionary)
+                Dim dedicated As System.Collections.IDictionary = Nothing
+                For Each counterName In counterDict.Keys
+                    If String.Equals(Convert.ToString(counterName), "Dedicated Usage", StringComparison.OrdinalIgnoreCase) Then
+                        dedicated = DirectCast(counterDict(counterName), System.Collections.IDictionary)
+                        Exit For
+                    End If
+                Next
+                If dedicated Is Nothing Then Return result
+
+                For Each instanceKey In dedicated.Keys
                     ' Format: pid_1234_luid_0x00000000_0x000128c5_phys_0
-                    Dim match = Regex.Match(instanceName, "pid_(\d+)_luid_")
-                    If match.Success Then
-                        Dim pid = Integer.Parse(match.Groups(1).Value)
-                        If pid > 0 Then
-                            Try
-                                Dim counter = New PerformanceCounter("GPU Process Memory", "Dedicated Usage", instanceName, True)
-                                Dim value = CLng(counter.NextValue())
-                                If value > 0 Then
-                                    If Not result.ContainsKey(pid) Then result(pid) = 0
-                                    result(pid) += value
-                                End If
-                            Catch
-                            End Try
-                        End If
+                    Dim match = GpuInstanceRegex.Match(Convert.ToString(instanceKey))
+                    If Not match.Success Then Continue For
+                    Dim pid As Integer = 0
+                    If Not Integer.TryParse(match.Groups(1).Value, pid) Then Continue For
+                    If pid <= 0 Then Continue For
+
+                    Dim value As Long = 0
+                    Try
+                        value = DirectCast(dedicated(instanceKey), InstanceData).RawValue
+                    Catch
+                        Continue For
+                    End Try
+
+                    If value > 0 Then
+                        If Not result.ContainsKey(pid) Then result(pid) = 0
+                        result(pid) += value
                     End If
                 Next
             Catch

@@ -35,7 +35,7 @@
   <PropertyGroup>
     <OptionExplicit>On</OptionExplicit>
     <OptionCompare>Binary</OptionCompare>
-    <OptionStrict>Off</OptionStrict>
+    <OptionStrict>On</OptionStrict>
     <OptionInfer>On</OptionInfer>
   </PropertyGroup>
   <ItemGroup>
@@ -67,8 +67,12 @@
     </Compile>
     <Compile Include="ProcessScanner.vb" />
     <Compile Include="Models.vb" />
+    <Compile Include="BenchmarkModels.vb" />
+    <Compile Include="BenchmarkRunner.vb" />
     <Compile Include="UiThemeHelper.vb" />
     <Compile Include="SettingsStore.vb" />
+    <Compile Include="TimerResolutionHelper.vb" />
+    <Compile Include="SystemDiagnostics.vb" />
     <Compile Include="SystemBooster.vb" />
   </ItemGroup>
   <ItemGroup>

@@ -1,9 +1,8 @@
-<img width="1563" height="853" alt="760255549-84ba287d-c752-41a3-abbe-a16c1382f000" src="https://github.com/user-attachments/assets/062a817d-e014-46ab-b51a-ae6d8368ea7a" />
+# VRAM-CleanStar – GPU- & VRAM-Optimizer (Extreme Edition)
 
-<img width="1920" height="1017" alt="760255583-a88c5625-e81b-4d6f-b9e5-a6a49403370f" src="https://github.com/user-attachments/assets/1621a3fe-6dd2-40de-a88d-16b6e6275de7" />
+Reversible Windows 10/11 game-session and system booster evolved from a GPU VRAM cleaner. Manages VRAM, RAM, and CPU processes, supports automatic or manual .exe game detection, reversible power-plan switching with crash recovery, priority tuning, tray/hotkey controls, and persistent JSON settings.
 
-
-# VRAM-CleanStar – GPU- & VRAM-Optimizer  (Extreme Edition)
+**Hinweis:** Keine Registry-Tweaks, keine RAM-Purge-/EmptyWorkingSet-Loops und kein Cache-/Temp-Löschen. (No registry tweaks, no RAM-purge/EmptyWorkingSet loops, and no cache/temp deletion.)
 
 [Deutsch](#vram-cleanstar--gpu---vram-optimizer-extreme-edition) | [English](#english)
 
