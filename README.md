@@ -1,3 +1,10 @@
+
+<img width="1560" height="993" alt="1" src="https://github.com/user-attachments/assets/79fcfdf2-ca82-426c-946e-f7d3e8a43708" />
+
+<img width="1554" height="995" alt="2" src="https://github.com/user-attachments/assets/1765ebf6-0d54-43c3-aba3-22dfa68e80ff" />
+
+
+
 # VRAM-CleanStar – GPU- & VRAM-Optimizer (Extreme Edition)
 
 Reversible Windows 10/11 game-session and system booster evolved from a GPU VRAM cleaner. Manages VRAM, RAM, and CPU processes, supports automatic or manual .exe game detection, reversible power-plan switching with crash recovery, priority tuning, tray/hotkey controls, and persistent JSON settings.
