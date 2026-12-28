@@ -260,6 +260,37 @@ Namespace VRAMCleanStarLite
                 TextFormatFlags.HorizontalCenter Or TextFormatFlags.VerticalCenter Or TextFormatFlags.NoPrefix)
         End Sub
 
+        ' ========== TABCONTROL MODERN STYLEN ==========
+        Public Shared Sub StyleTabControl(tab As TabControl)
+            tab.DrawMode = TabDrawMode.OwnerDrawFixed
+            tab.Appearance = TabAppearance.Normal
+            tab.SizeMode = TabSizeMode.Fixed
+            tab.ItemSize = New Size(190, 34)
+            tab.Font = FontSectionHeader
+            tab.BackColor = ColorBg
+            tab.ForeColor = ColorTextPrimary
+            AddHandler tab.DrawItem, AddressOf OnTabDrawItem
+        End Sub
+
+        Private Shared Sub OnTabDrawItem(sender As Object, e As DrawItemEventArgs)
+            Dim tab = TryCast(sender, TabControl)
+            If tab Is Nothing OrElse e.Index < 0 OrElse e.Index >= tab.TabPages.Count Then Return
+            Dim selected = (e.Index = tab.SelectedIndex)
+            Dim bounds = e.Bounds
+            Using bg As New SolidBrush(If(selected, ColorBg, ColorCard))
+                e.Graphics.FillRectangle(bg, bounds)
+            End Using
+            If selected Then
+                Using accent As New SolidBrush(ColorAccentScan)
+                    e.Graphics.FillRectangle(accent, New Rectangle(bounds.Left + 12, bounds.Bottom - 3, bounds.Width - 24, 3))
+                End Using
+            End If
+            Dim textRect = New Rectangle(bounds.Left + 10, bounds.Top, bounds.Width - 20, bounds.Height - 4)
+            TextRenderer.DrawText(e.Graphics, tab.TabPages(e.Index).Text, tab.Font, textRect,
+                If(selected, ColorTextPrimary, ColorTextSecondary),
+                TextFormatFlags.HorizontalCenter Or TextFormatFlags.VerticalCenter Or TextFormatFlags.NoPrefix Or TextFormatFlags.EndEllipsis)
+        End Sub
+
         ' ========== LISTVIEW MODERN STYLEN ==========
         Public Shared Sub StyleListView(lv As ListView)
             lv.BackColor = ColorCard
@@ -412,44 +443,53 @@ Namespace VRAMCleanStarLite
             Dim textRect = New Rectangle(bounds.Left + 12, bounds.Top, bounds.Width - 24, bounds.Height)
 
             ' Spalten-spezifische Ausrichtung
-            Select Case e.ColumnIndex
-                Case 0 ' PID - Checkbox in erster Spalte für Closable
-                    If item.ListView.Name = "lvClosable" AndAlso e.ColumnIndex = 0 Then
-                        DrawCheckBox(e.Graphics, bounds, item.Checked, isSelected)
-                        Return
-                    End If
+            If item.ListView.Name = "lvBenchmarkDetails" Then
+                If e.ColumnIndex = 3 Then
+                    textFormat = textFormat Or TextFormatFlags.Right
+                    textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
+                Else
                     textFormat = textFormat Or TextFormatFlags.Left
-                    textRect.X += 4
-
-                Case 1 ' Name
-                    textFormat = textFormat Or TextFormatFlags.Left
-
-                Case 2 ' VRAM (MB) - mit ProgressBar
-                    If item.Tag IsNot Nothing AndAlso TypeOf item.Tag Is ProcessInfo Then
-                        Dim pInfo = DirectCast(item.Tag, ProcessInfo)
-                        Dim maxVram = 0.0
-                        If item.ListView.Name = "lvClosable" Then
-                            maxVram = GetMaxVramCache("closable")
-                        ElseIf item.ListView.Name = "lvProtected" Then
-                            maxVram = GetMaxVramCache("protected")
+                End If
+            Else
+                Select Case e.ColumnIndex
+                    Case 0 ' PID - Checkbox in erster Spalte für Closable
+                        If item.ListView.Name = "lvClosable" AndAlso e.ColumnIndex = 0 Then
+                            DrawCheckBox(e.Graphics, bounds, item.Checked, isSelected)
+                            Return
                         End If
-                        DrawVramCellWithProgress(e.Graphics, bounds, pInfo, isSelected, rowBackColor, maxVram)
-                        Return
-                    End If
-                    textFormat = textFormat Or TextFormatFlags.Right
-                    textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
+                        textFormat = textFormat Or TextFormatFlags.Left
+                        textRect.X += 4
 
-                Case 3 ' RAM (MB)
-                    textFormat = textFormat Or TextFormatFlags.Right
-                    textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
+                    Case 1 ' Name
+                        textFormat = textFormat Or TextFormatFlags.Left
 
-                Case 4 ' CPU (%)
-                    textFormat = textFormat Or TextFormatFlags.Right
-                    textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
+                    Case 2 ' VRAM (MB) - mit ProgressBar
+                        If item.Tag IsNot Nothing AndAlso TypeOf item.Tag Is ProcessInfo Then
+                            Dim pInfo = DirectCast(item.Tag, ProcessInfo)
+                            Dim maxVram = 0.0
+                            If item.ListView.Name = "lvClosable" Then
+                                maxVram = GetMaxVramCache("closable")
+                            ElseIf item.ListView.Name = "lvProtected" Then
+                                maxVram = GetMaxVramCache("protected")
+                            End If
+                            DrawVramCellWithProgress(e.Graphics, bounds, pInfo, isSelected, rowBackColor, maxVram)
+                            Return
+                        End If
+                        textFormat = textFormat Or TextFormatFlags.Right
+                        textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
 
-                Case Else ' Kategorie / Grund / Fenstertitel
-                    textFormat = textFormat Or TextFormatFlags.Left
-            End Select
+                    Case 3 ' RAM (MB)
+                        textFormat = textFormat Or TextFormatFlags.Right
+                        textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
+
+                    Case 4 ' CPU (%)
+                        textFormat = textFormat Or TextFormatFlags.Right
+                        textRect = New Rectangle(bounds.Left, bounds.Top, bounds.Width - 12, bounds.Height)
+
+                    Case Else ' Kategorie / Grund / Fenstertitel
+                        textFormat = textFormat Or TextFormatFlags.Left
+                End Select
+            End If
 
             TextRenderer.DrawText(e.Graphics, subItem.Text, FontBody, textRect, textColor, textFormat)
         End Sub
@@ -618,6 +658,43 @@ Namespace VRAMCleanStarLite
                 TextFormatFlags.Left Or TextFormatFlags.VerticalCenter Or TextFormatFlags.NoPrefix)
         End Sub
 
+    End Class
+
+    ''' <summary>
+    ''' TabControl mit dunkler Restfläche (Header rechts der Tabs und Ränder um die TabPage).
+    ''' </summary>
+    Public Class DarkTabControl
+        Inherits TabControl
+
+        Protected Overrides Sub WndProc(ByRef m As Message)
+            MyBase.WndProc(m)
+            If m.Msg = &HF Then
+                Using g = Graphics.FromHwnd(Handle)
+                    PaintAround(g)
+                End Using
+            ElseIf (m.Msg = &H317 OrElse m.Msg = &H318) AndAlso m.WParam <> IntPtr.Zero Then
+                Using g = Graphics.FromHdc(m.WParam)
+                    PaintAround(g)
+                End Using
+            End If
+        End Sub
+
+        Private Sub PaintAround(g As Graphics)
+            Using region = New Region(ClientRectangle)
+                Dim dr = DisplayRectangle
+                If dr.Width > 0 AndAlso dr.Height > 0 Then region.Exclude(dr)
+                For i As Integer = 0 To TabCount - 1
+                    Dim tr = GetTabRect(i)
+                    If tr.Width > 0 AndAlso tr.Height > 0 Then
+                        tr.Inflate(-2, -2)
+                        region.Exclude(tr)
+                    End If
+                Next
+                Using brush = New SolidBrush(UiThemeHelper.ColorBg)
+                    g.FillRegion(brush, region)
+                End Using
+            End Using
+        End Sub
     End Class
 
 End Namespace

@@ -163,6 +163,13 @@ Namespace VRAMCleanStarLite
             End If
             Me.Text = "VRAM-CleanStar Lite+"
 
+            ' Tabs
+            tabMain.BackColor = UiThemeHelper.ColorBg
+            tabVram.BackColor = UiThemeHelper.ColorBg
+            tabBenchmark.BackColor = UiThemeHelper.ColorBg
+            panelBenchmarkTop.BackColor = UiThemeHelper.ColorBg
+            UiThemeHelper.StyleTabControl(tabMain)
+
             ' Top-Panel
             UiThemeHelper.StyleHeaderPanel(panelTop)
             UiThemeHelper.StyleLabelPrimary(lblMode)
@@ -197,6 +204,8 @@ Namespace VRAMCleanStarLite
             ' ListViews
             UiThemeHelper.StyleListView(lvClosable)
             UiThemeHelper.StyleListView(lvProtected)
+            UiThemeHelper.StyleListView(lvBenchmarkDetails)
+            lvBenchmarkDetails.MultiSelect = False
 
             ' Section Headers (Labels in TableLayoutPanel)
             StyleSectionHeaderLabel(lblClosableHeader, UiThemeHelper.ColorSectionClosable)
@@ -227,6 +236,8 @@ Namespace VRAMCleanStarLite
             AddHandler lvClosable.DrawSubItem, AddressOf OnDrawSubItemClosable
             AddHandler lvProtected.DrawColumnHeader, AddressOf OnDrawColumnHeader
             AddHandler lvProtected.DrawSubItem, AddressOf OnDrawSubItemProtected
+            AddHandler lvBenchmarkDetails.DrawColumnHeader, AddressOf OnDrawColumnHeader
+            AddHandler lvBenchmarkDetails.DrawSubItem, AddressOf OnDrawSubItemBenchmark
         End Sub
 
         Private Sub StyleSectionHeaderLabel(lbl As Label, indicatorColor As Color)
@@ -248,7 +259,7 @@ Namespace VRAMCleanStarLite
         End Sub
 
         Private Sub SetupExtendedUi()
-            panelTop.Height = 352
+            panelTop.Height = 252
 
             chkAutoGameDetect = New CheckBox With {
                 .Name = "chkAutoGameDetect",
@@ -419,50 +430,51 @@ Namespace VRAMCleanStarLite
             btnBenchmark = New Button With {
                 .Name = "btnBenchmark",
                 .Text = "Benchmark / A/B-Test",
-                .Location = New Point(16, 258),
+                .Location = New Point(0, 6),
                 .Size = New Size(170, 44)
             }
             chkBenchmarkGpu = New CheckBox With {
                 .Name = "chkBenchmarkGpu",
                 .Text = "GPU-Testfenster einbeziehen",
-                .Location = New Point(200, 271),
+                .Location = New Point(184, 19),
                 .AutoSize = True,
                 .Checked = True
             }
             btnBenchmarkCancel = New Button With {
                 .Name = "btnBenchmarkCancel",
                 .Text = "Abbrechen",
-                .Location = New Point(404, 258),
+                .Location = New Point(388, 6),
                 .Size = New Size(96, 44),
                 .Enabled = False
             }
             btnBenchmarkCopy = New Button With {
                 .Name = "btnBenchmarkCopy",
                 .Text = "Report kopieren",
-                .Location = New Point(508, 258),
+                .Location = New Point(492, 6),
                 .Size = New Size(120, 44),
                 .Enabled = False
             }
             btnBenchmarkCalibrate = New Button With {
                 .Name = "btnBenchmarkCalibrate",
                 .Text = "Kalibrierung...",
-                .Location = New Point(16, 304),
+                .Location = New Point(0, 56),
                 .Size = New Size(170, 44)
             }
             lblBenchmarkResult = New Label With {
                 .Name = "lblBenchmarkResult",
                 .Text = "Benchmark: noch nicht ausgeführt (A/B/B/A paarig, ehrlich gemessen).",
-                .Location = New Point(640, 238),
-                .Size = New Size(448, 94),
+                .Location = New Point(184, 54),
+                .Size = New Size(896, 94),
+                .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
                 .AutoSize = False,
                 .TextAlign = ContentAlignment.MiddleLeft
             }
-            panelTop.Controls.Add(btnBenchmark)
-            panelTop.Controls.Add(chkBenchmarkGpu)
-            panelTop.Controls.Add(btnBenchmarkCancel)
-            panelTop.Controls.Add(btnBenchmarkCopy)
-            panelTop.Controls.Add(btnBenchmarkCalibrate)
-            panelTop.Controls.Add(lblBenchmarkResult)
+            panelBenchmarkTop.Controls.Add(btnBenchmark)
+            panelBenchmarkTop.Controls.Add(chkBenchmarkGpu)
+            panelBenchmarkTop.Controls.Add(btnBenchmarkCancel)
+            panelBenchmarkTop.Controls.Add(btnBenchmarkCopy)
+            panelBenchmarkTop.Controls.Add(btnBenchmarkCalibrate)
+            panelBenchmarkTop.Controls.Add(lblBenchmarkResult)
             UiThemeHelper.StyleRoundedButton(btnBenchmark,
                 Color.FromArgb(20, 184, 166),
                 Color.FromArgb(13, 148, 136),
@@ -584,6 +596,8 @@ Namespace VRAMCleanStarLite
             AddHandler btnBenchmarkCancel.Click, AddressOf btnBenchmarkCancel_Click
             AddHandler btnBenchmarkCopy.Click, AddressOf btnBenchmarkCopy_Click
             AddHandler btnBenchmarkCalibrate.Click, AddressOf btnBenchmarkCalibrate_Click
+            AddHandler lvBenchmarkDetails.Resize, AddressOf BenchmarkList_Resize
+            AddHandler tabMain.SelectedIndexChanged, AddressOf TabMain_SelectedIndexChanged
         End Sub
 
         Private Sub SetupUI()
@@ -594,6 +608,9 @@ Namespace VRAMCleanStarLite
             GetType(ListView).InvokeMember("DoubleBuffered",
                 BindingFlags.NonPublic Or BindingFlags.Instance Or BindingFlags.SetProperty,
                 Nothing, lvProtected, New Object() {True})
+            GetType(ListView).InvokeMember("DoubleBuffered",
+                BindingFlags.NonPublic Or BindingFlags.Instance Or BindingFlags.SetProperty,
+                Nothing, lvBenchmarkDetails, New Object() {True})
 
             ' Standardmodus: Game Booster
             cboScanMode.SelectedIndex = 1
@@ -630,6 +647,34 @@ Namespace VRAMCleanStarLite
             chProtectedCategory.TextAlign = HorizontalAlignment.Left
             chProtectedReason.Width = 160
             chProtectedWindow.Width = -2 ' Fill
+
+            ' lvBenchmarkDetails: Metrik, Vorher/Baseline, Nachher/Boosted, Delta, Status/Plan
+            chBenchmarkDelta.TextAlign = HorizontalAlignment.Right
+            ResizeBenchmarkColumns()
+        End Sub
+
+        Private Sub BenchmarkList_Resize(sender As Object, e As EventArgs)
+            ResizeBenchmarkColumns()
+        End Sub
+
+        Private Sub TabMain_SelectedIndexChanged(sender As Object, e As EventArgs)
+            ResizeBenchmarkColumns()
+        End Sub
+
+        Private Sub ResizeBenchmarkColumns()
+            Dim w = lvBenchmarkDetails.ClientSize.Width
+            If w < 400 Then w = lvBenchmarkDetails.Width
+            If w < 400 Then Return
+            Const metricW As Integer = 160
+            Const deltaW As Integer = 155
+            Dim statusW = Math.Max(200, Math.Min(340, w - metricW - deltaW - 380))
+            Dim sideW = Math.Max(150, (w - metricW - deltaW - statusW) \ 2)
+            statusW = Math.Max(100, w - metricW - deltaW - sideW * 2)
+            chBenchmarkMetric.Width = metricW
+            chBenchmarkBaseline.Width = sideW
+            chBenchmarkBoosted.Width = sideW
+            chBenchmarkDelta.Width = deltaW
+            chBenchmarkStatus.Width = statusW
         End Sub
 
         Private Function GetSelectedScanMode() As ScanMode
@@ -1681,6 +1726,120 @@ Namespace VRAMCleanStarLite
 
         ' ========== BENCHMARK / A-B-TEST ==========
 
+        Private Sub PopulateBenchmarkListView(comparison As BenchmarkComparison)
+            lvBenchmarkDetails.BeginUpdate()
+            Try
+                lvBenchmarkDetails.Items.Clear()
+                If comparison Is Nothing OrElse comparison.Baseline Is Nothing OrElse comparison.Boosted Is Nothing Then Return
+                Dim b = comparison.Baseline
+                Dim bo = comparison.Boosted
+                Dim inv = CultureInfo.InvariantCulture
+                Dim bGpuOk = b.GpuTestIncluded AndAlso b.GpuTestFps > 0.0
+                Dim boGpuOk = bo.GpuTestIncluded AndAlso bo.GpuTestFps > 0.0
+                Dim bothGpu = bGpuOk AndAlso boGpuOk
+
+                AddBenchmarkDetailRow("CPU",
+                    String.Format(inv, "{0:F1} Index", b.CpuScore),
+                    String.Format(inv, "{0:F1} Index", bo.CpuScore),
+                    FormatDeltaPercent(comparison.CpuDeltaPct),
+                    BuildCvStatus("CPU", Math.Max(b.CpuDispersionCvPct, bo.CpuDispersionCvPct)))
+                AddBenchmarkDetailRow("RAM-Seq",
+                    String.Format(inv, "{0:F1} MB/s", b.MemoryScore),
+                    String.Format(inv, "{0:F1} MB/s", bo.MemoryScore),
+                    FormatDeltaPercent(comparison.MemoryDeltaPct),
+                    BuildCvStatus("RAM", Math.Max(b.MemoryDispersionCvPct, bo.MemoryDispersionCvPct)))
+                AddBenchmarkDetailRow("RAM-Random",
+                    String.Format(inv, "{0:F1} MB/s", b.MemoryRandomScore),
+                    String.Format(inv, "{0:F1} MB/s", bo.MemoryRandomScore),
+                    FormatDeltaPercent(BenchmarkMath.DeltaPct(b.MemoryRandomScore, bo.MemoryRandomScore)),
+                    BuildCvStatus("RAM-Random", Math.Max(b.MemoryRandomCvPct, bo.MemoryRandomCvPct)))
+
+                Dim gpuStatus As String
+                If bothGpu Then
+                    gpuStatus = BuildCvStatus("GPU", Math.Max(b.GpuDispersionCvPct, bo.GpuDispersionCvPct))
+                ElseIf b.GpuTestIncluded OrElse bo.GpuTestIncluded Then
+                    gpuStatus = "GPU-Test fehlgeschlagen"
+                Else
+                    gpuStatus = "GPU-Test aus"
+                End If
+                AddBenchmarkDetailRow("GPU-FPS", GpuFpsText(b), GpuFpsText(bo),
+                    If(bothGpu, FormatDeltaPercent(comparison.FpsDeltaPct), "—"), gpuStatus)
+                AddBenchmarkDetailRow("Avg (ms)", GpuMsText(bGpuOk, b.FrameTimeAvgMs), GpuMsText(boGpuOk, bo.FrameTimeAvgMs),
+                    If(bothGpu, FormatDeltaPercent(BenchmarkMath.DeltaPct(b.FrameTimeAvgMs, bo.FrameTimeAvgMs)), "—"), "niedriger = besser")
+                AddBenchmarkDetailRow("P95 (ms)", GpuMsText(bGpuOk, b.FrameTimeP95Ms), GpuMsText(boGpuOk, bo.FrameTimeP95Ms),
+                    If(bothGpu, FormatDeltaPercent(BenchmarkMath.DeltaPct(b.FrameTimeP95Ms, bo.FrameTimeP95Ms)), "—"), "niedriger = besser")
+                AddBenchmarkDetailRow("P99 (ms)", GpuMsText(bGpuOk, b.FrameTimeP99Ms), GpuMsText(boGpuOk, bo.FrameTimeP99Ms),
+                    If(bothGpu, FormatDeltaPercent(comparison.P99DeltaPct), "—"), "niedriger = besser")
+                AddBenchmarkDetailRow("P99.9 (ms)", GpuMsText(bGpuOk, b.FrameTimeP999Ms), GpuMsText(boGpuOk, bo.FrameTimeP999Ms),
+                    If(bothGpu, FormatDeltaPercent(BenchmarkMath.DeltaPct(b.FrameTimeP999Ms, bo.FrameTimeP999Ms)), "—"), "niedriger = besser")
+                Dim maxDeltaText As String = "—"
+                If bothGpu Then
+                    Dim maxPct = BenchmarkMath.DeltaPct(b.FrameTimeMaxMs, bo.FrameTimeMaxMs)
+                    Dim maxDiff = bo.FrameTimeMaxMs - b.FrameTimeMaxMs
+                    maxDeltaText = FormatDeltaPercent(maxPct) & String.Format(inv, " ({0:+0.00;-0.00;0.00} ms)", maxDiff)
+                End If
+                AddBenchmarkDetailRow("Max-Delta (ms)", GpuMsText(bGpuOk, b.FrameTimeMaxMs), GpuMsText(boGpuOk, bo.FrameTimeMaxMs),
+                    maxDeltaText, "Frame Max | niedriger = besser")
+
+                AddBenchmarkDetailRow("PowerPlan", PowerPlanText(b), PowerPlanText(bo),
+                    If(bo.PowerPlanChanged, "gewechselt", "unverändert"),
+                    BenchmarkListPowerPlanStatus(bo))
+                AddBenchmarkDetailRow("NOISY / UNSTABLE",
+                    If(b.NoisyFlag, "NOISY / UNSTABLE", "STABIL"),
+                    If(bo.NoisyFlag, "NOISY / UNSTABLE", "STABIL"),
+                    If(comparison.IsNoisy, "auffällig", "ok"),
+                    comparison.NoiseStatusText & " – " & BenchmarkMath.BuildNoiseReasonText(comparison))
+            Finally
+                lvBenchmarkDetails.EndUpdate()
+            End Try
+        End Sub
+
+        Private Sub AddBenchmarkDetailRow(metric As String, baselineText As String, boostedText As String, deltaText As String, statusText As String)
+            Dim item As New ListViewItem(metric)
+            item.SubItems.Add(baselineText)
+            item.SubItems.Add(boostedText)
+            item.SubItems.Add(deltaText)
+            item.SubItems.Add(statusText)
+            lvBenchmarkDetails.Items.Add(item)
+        End Sub
+
+        Private Shared Function FormatDeltaPercent(pct As Double) As String
+            Return pct.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) & " %"
+        End Function
+
+        Private Shared Function BuildCvStatus(metricLabel As String, cv As Double) As String
+            Return String.Format(CultureInfo.InvariantCulture, "{0}-CV max {1:F1}% | {2}",
+                metricLabel, cv, If(cv > BenchmarkMath.NoiseCvThresholdPct, "NOISY / UNSTABLE", "STABIL"))
+        End Function
+
+        Private Shared Function GpuFpsText(run As BenchmarkRunResult) As String
+            If run Is Nothing Then Return "—"
+            If run.GpuTestIncluded AndAlso run.GpuTestFps > 0.0 Then
+                Return run.GpuTestFps.ToString("F1", CultureInfo.InvariantCulture) & " FPS"
+            End If
+            Return If(run.GpuTestIncluded, "fehlgeschlagen", "aus")
+        End Function
+
+        Private Shared Function GpuMsText(gpuOk As Boolean, value As Double) As String
+            If gpuOk Then Return value.ToString("F2", CultureInfo.InvariantCulture) & " ms"
+            Return "—"
+        End Function
+
+        Private Shared Function PowerPlanText(run As BenchmarkRunResult) As String
+            If run Is Nothing Then Return "?"
+            Dim planName = If(String.IsNullOrWhiteSpace(run.PowerPlanName), "?", run.PowerPlanName)
+            Dim planGuid = If(String.IsNullOrWhiteSpace(run.PowerPlanGuid), "?", run.PowerPlanGuid)
+            If planGuid.Length >= 8 Then planGuid = planGuid.Substring(0, 8)
+            Return planName & " [" & planGuid & "]"
+        End Function
+
+        Private Shared Function BenchmarkListPowerPlanStatus(run As BenchmarkRunResult) As String
+            If run Is Nothing Then Return "keine Daten"
+            If run.PowerPlanChanged Then Return "PowerPlanChanged=True – Energieprofil gewechselt"
+            If run.SessionBoostActive Then Return "PowerPlanChanged=False – Kriterien erfüllt (No-op)"
+            Return "PowerPlanChanged=False – Session-Boost nicht aktiv"
+        End Function
+
         Private Async Sub btnBenchmark_Click(sender As Object, e As EventArgs)
             If _benchmarkBusy OrElse _scanInProgress OrElse _quickBoostBusy Then Return
             _benchmarkBusy = True
@@ -1721,6 +1880,7 @@ Namespace VRAMCleanStarLite
                 Dim baselineRuns As New List(Of BenchmarkRunResult)()
                 Dim boostedRuns As New List(Of BenchmarkRunResult)()
                 Dim boostWarning As String = ""
+                Dim boostPlanChanged As Boolean = False
                 Dim sessionGroupId = Guid.NewGuid().ToString("N")
                 For stepIdx As Integer = 0 To sequence.Length - 1
                     token.ThrowIfCancellationRequested()
@@ -1732,8 +1892,10 @@ Namespace VRAMCleanStarLite
                             Dim startRes = Await Task.Run(Function() _booster.StartSession(settings))
                             If startRes.Success Then
                                 boostWarning = ""
+                                boostPlanChanged = startRes.PowerPlanChanged
                             Else
                                 boostWarning = "Session-Boost nicht verfügbar: " & If(startRes.Message, startRes.Status)
+                                boostPlanChanged = False
                             End If
                         End If
                     Else
@@ -1756,6 +1918,9 @@ Namespace VRAMCleanStarLite
                     SetStatus(String.Format(CultureInfo.InvariantCulture, "Benchmark {0}/4: {1} {2}/2 – CPU/RAM/GPU...", stepIdx + 1, phaseText, runIndex))
                     lblBenchmarkResult.Text = String.Format(CultureInfo.InvariantCulture, "Benchmark läuft: Durchgang {0}/4 ({1} {2}/2 – CPU/RAM/GPU)...", stepIdx + 1, stepLabel, runIndex)
                     Dim run = Await BenchmarkRunner.MeasureBlockAsync(stepLabel, includeGpu, boostActive, diag, overlays, token, runIndex, sessionGroupId)
+                    If isBoostStep Then
+                        run.PowerPlanChanged = boostPlanChanged
+                    End If
                     If isBoostStep AndAlso Not String.IsNullOrEmpty(boostWarning) Then
                         run.ErrorMessage = If(String.IsNullOrEmpty(run.ErrorMessage), boostWarning, boostWarning & " | " & run.ErrorMessage)
                     End If
@@ -1769,6 +1934,7 @@ Namespace VRAMCleanStarLite
 
                 Dim calibration = BenchmarkStore.LoadCalibration()
                 Dim comparison = BenchmarkMath.BuildPairedComparison(baselineRuns, boostedRuns, calibration)
+                PopulateBenchmarkListView(comparison)
                 _lastBenchmarkReport = BenchmarkMath.BuildReportText(comparison)
                 Dim compact = BenchmarkMath.FormatCompact(comparison)
                 If Not String.IsNullOrEmpty(boostWarning) Then
@@ -1877,6 +2043,10 @@ Namespace VRAMCleanStarLite
         End Sub
 
         Private Sub OnDrawSubItemProtected(sender As Object, e As DrawListViewSubItemEventArgs)
+            UiThemeHelper.DrawListViewSubItem(sender, e)
+        End Sub
+
+        Private Sub OnDrawSubItemBenchmark(sender As Object, e As DrawListViewSubItemEventArgs)
             UiThemeHelper.DrawListViewSubItem(sender, e)
         End Sub
 

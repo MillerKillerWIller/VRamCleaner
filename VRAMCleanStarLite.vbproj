@@ -73,6 +73,7 @@
     <Compile Include="SettingsStore.vb" />
     <Compile Include="TimerResolutionHelper.vb" />
     <Compile Include="SystemDiagnostics.vb" />
+    <Compile Include="DxgiLiveVram.vb" />
     <Compile Include="SystemBooster.vb" />
   </ItemGroup>
   <ItemGroup>

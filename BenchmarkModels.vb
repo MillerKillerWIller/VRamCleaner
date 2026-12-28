@@ -38,6 +38,7 @@ Namespace VRAMCleanStarLite
         Public Property WindowState As String = ""
         Public Property ProcessorCount As Integer
         Public Property SessionBoostActive As Boolean
+        Public Property PowerPlanChanged As Boolean
         Public Property GpuTestIncluded As Boolean
         Public Property OverlayHints As New List(Of String)()
         Public Property DiagnosticsSnapshot As String = ""
@@ -142,6 +143,7 @@ Namespace VRAMCleanStarLite
                 .ProcessorCount = last.ProcessorCount,
                 .GpuTestIncluded = runs.Any(Function(r) r.GpuTestIncluded),
                 .SessionBoostActive = runs.Any(Function(r) r.SessionBoostActive),
+                .PowerPlanChanged = runs.Any(Function(r) r.PowerPlanChanged),
                 .DiagnosticsSnapshot = runs.Select(Function(r) r.DiagnosticsSnapshot).FirstOrDefault(Function(s) Not String.IsNullOrEmpty(s)),
                 .PowerPlanGuid = last.PowerPlanGuid,
                 .PowerPlanName = last.PowerPlanName,
@@ -216,7 +218,7 @@ Namespace VRAMCleanStarLite
             Return (Math.Sqrt(variance) / Math.Abs(avg)) * 100.0
         End Function
 
-        Private Shared Function DeltaPct(baselineValue As Double, boostedValue As Double) As Double
+        Public Shared Function DeltaPct(baselineValue As Double, boostedValue As Double) As Double
             If Math.Abs(baselineValue) < 0.000001 Then Return 0.0
             Return ((boostedValue - baselineValue) / baselineValue) * 100.0
         End Function
@@ -261,8 +263,16 @@ Namespace VRAMCleanStarLite
                 If(comparison.IsNoisy, "NOISY / UNSTABLE", "STABIL"))
             Dim basePlan = If(String.IsNullOrWhiteSpace(b.PowerPlanName), "?", b.PowerPlanName)
             Dim boostPlan = If(String.IsNullOrWhiteSpace(bo.PowerPlanName), "?", bo.PowerPlanName)
-            Dim line5 = String.Format("Power-Plan: {0} -> {1} | Timer {2}->{3} | CPU {4} MHz / {5:F0}%",
-                basePlan, boostPlan, If(String.IsNullOrWhiteSpace(bo.TimerResolutionBefore), "?", bo.TimerResolutionBefore), If(String.IsNullOrWhiteSpace(bo.TimerResolutionAfter), "?", bo.TimerResolutionAfter),
+            Dim boostTag As String
+            If bo.PowerPlanChanged Then
+                boostTag = "gewechselt, PowerPlanChanged=True"
+            ElseIf bo.SessionBoostActive Then
+                boostTag = "No-op, PowerPlanChanged=False"
+            Else
+                boostTag = "Boost inaktiv, PowerPlanChanged=False"
+            End If
+            Dim line5 = String.Format("Power-Plan: {0} -> {1} ({2}) | Timer {3}->{4} | CPU {5} MHz / {6:F0}%",
+                basePlan, boostPlan, boostTag, If(String.IsNullOrWhiteSpace(bo.TimerResolutionBefore), "?", bo.TimerResolutionBefore), If(String.IsNullOrWhiteSpace(bo.TimerResolutionAfter), "?", bo.TimerResolutionAfter),
                 bo.CpuFrequencyMhz, bo.CpuUtilizationPct)
             Dim overlayText = "keine"
             If bo.OverlayHints IsNot Nothing AndAlso bo.OverlayHints.Count > 0 Then
@@ -293,6 +303,13 @@ Namespace VRAMCleanStarLite
             Return value.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture)
         End Function
 
+        Public Shared Function DescribePowerPlanChange(run As BenchmarkRunResult) As String
+            If run Is Nothing Then Return "keine Daten"
+            If run.PowerPlanChanged Then Return "PowerPlanChanged=True – Energieprofil gewechselt"
+            If run.SessionBoostActive Then Return "PowerPlanChanged=False – Kriterien erfüllt, kein Duplikat/No-op (gleicher Plan)"
+            Return "PowerPlanChanged=False – Session-Boost nicht aktiv"
+        End Function
+
         Public Shared Function BuildReportText(comparison As BenchmarkComparison) As String
             If comparison Is Nothing OrElse comparison.Baseline Is Nothing OrElse comparison.Boosted Is Nothing Then
                 Return "Kein Benchmark-Ergebnis vorhanden."
@@ -308,6 +325,7 @@ Namespace VRAMCleanStarLite
             sb.AppendLine("Overlay-/Recorder-Hinweise: " & If(bo.OverlayHints IsNot Nothing AndAlso bo.OverlayHints.Count > 0, String.Join(", ", bo.OverlayHints), "keine erkannt"))
             sb.AppendLine("Streuungsstatus: " & comparison.NoiseStatusText)
             sb.AppendLine("Streuungsgrund: " & BuildNoiseReasonText(comparison))
+            sb.AppendLine("A/B-Boost (PowerPlanChanged): " & DescribePowerPlanChange(bo))
             sb.AppendLine()
             AppendRunReport(sb, "Baseline (Aggregat ohne Boost)", b)
             sb.AppendLine()
@@ -606,6 +624,7 @@ Namespace VRAMCleanStarLite
             sb.AppendLine(String.Format(inv, "  CPU-Status: {0} MHz | Auslastung {1:F1}% | Kerne {2}", run.CpuFrequencyMhz, run.CpuUtilizationPct, run.ProcessorCount))
             sb.AppendLine("  Streuungsstatus: " & If(String.IsNullOrEmpty(run.DispersionStatus), "STABIL", run.DispersionStatus))
             sb.AppendLine("  Session-Boost aktiv: " & If(run.SessionBoostActive, "Ja", "Nein"))
+            sb.AppendLine("  PowerPlanChanged: " & If(run.PowerPlanChanged, "Ja", "Nein") & " (" & DescribePowerPlanChange(run) & ")")
             If Not String.IsNullOrEmpty(run.ErrorMessage) Then sb.AppendLine("  Hinweis: " & run.ErrorMessage)
         End Sub
     End Class
@@ -759,6 +778,7 @@ Namespace VRAMCleanStarLite
             AppendStr(sb, "WindowState", run.WindowState, True)
             AppendInt(sb, "ProcessorCount", run.ProcessorCount, True)
             AppendBool(sb, "SessionBoostActive", run.SessionBoostActive, True)
+            AppendBool(sb, "PowerPlanChanged", run.PowerPlanChanged, True)
             AppendBool(sb, "GpuTestIncluded", run.GpuTestIncluded, True)
             sb.Append("""OverlayHints"":[")
             If run.OverlayHints IsNot Nothing Then
@@ -882,6 +902,7 @@ Namespace VRAMCleanStarLite
             run.WindowState = ExtractString(raw, "WindowState", "")
             run.ProcessorCount = ExtractInt(raw, "ProcessorCount", 0)
             run.SessionBoostActive = ExtractBool(raw, "SessionBoostActive", False)
+            run.PowerPlanChanged = ExtractBool(raw, "PowerPlanChanged", False)
             run.GpuTestIncluded = ExtractBool(raw, "GpuTestIncluded", False)
             run.OverlayHints = ExtractStringArray(raw, "OverlayHints")
             run.DiagnosticsSnapshot = ExtractString(raw, "DiagnosticsSnapshot", "")

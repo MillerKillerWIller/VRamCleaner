@@ -26,6 +26,21 @@ Namespace VRAMCleanStarLite
         Private Const StateFileName As String = "session_state.json"
         Private Const PowerCfgTimeoutMs As Integer = 8000
         Private Const AppFolderName As String = "VRAMCleanStarLite"
+        Private Const PowerPlanLogFileName As String = "power_plan.log"
+
+        ' Sprachunabhängige GUIDs aus powercfg /query (Windows Power Settings).
+        Private Const PowerSubgroupProcessor As String = "54533251-82be-4824-96c1-47b60b740d00"
+        Private Const PowerSubgroupDisk As String = "0012ee47-9041-4b5d-9b77-535fba8b1442"
+        Private Const PowerSubgroupSleep As String = "238c9fa8-0aad-41ed-83f4-97be242c8f20"
+        Private Const PowerSubgroupPcie As String = "501a4d13-42af-4429-9fd1-a8218c268e20"
+        Private Const PowerSettingProcMinState As String = "893dee8e-2bef-41e0-89c6-b55d0929964c"
+        Private Const PowerSettingProcMaxState As String = "bc5038f7-23e0-4960-96da-33abaf5935ec"
+        Private Const PowerSettingPerfBoostPolicy As String = "45bcc044-d885-43e2-8605-ee0ec6e96b59"
+        Private Const PowerSettingDiskIdle As String = "6738e2c4-e8a5-4a42-b16a-e040e769756e"
+        Private Const PowerSettingStandbyIdle As String = "29f6c1db-86da-48c5-9fdb-f2b67b1f44da"
+        Private Const PowerSettingHibernateIdle As String = "9d7815a6-7ee4-497e-8888-515a05f02364"
+        Private Const PowerSettingPcieAspm As String = "ee12f906-d277-404b-b6da-e5fa1a576df5"
+        Private Const GuidPattern As String = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
         Public Property IsSessionActive As Boolean = False
         Public Property ActiveProfileGuid As String = ""
@@ -33,6 +48,7 @@ Namespace VRAMCleanStarLite
         Public Property OriginalProfileGuid As String = ""
         Public Property OriginalProfileName As String = ""
         Public Property LastMessage As String = ""
+        Public Property LastSchemeAuditLog As String = ""
 
         Public Class BoostResult
             Public Property Success As Boolean = False
@@ -40,6 +56,7 @@ Namespace VRAMCleanStarLite
             Public Property Message As String = ""
             Public Property ProfileName As String = ""
             Public Property OriginalProfileName As String = ""
+            Public Property PowerPlanChanged As Boolean = False
         End Class
 
         Public Class SessionStateInfo
@@ -149,6 +166,24 @@ Namespace VRAMCleanStarLite
                 If String.IsNullOrEmpty(detail) Then Return "Exit-Code " & ExitCode.ToString(CultureInfo.InvariantCulture)
                 Return "Exit-Code " & ExitCode.ToString(CultureInfo.InvariantCulture) & ": " & detail
             End Function
+        End Class
+
+        Private Class PowerSettingValues
+            Public SubgroupGuid As String = ""
+            Public HasAc As Boolean = False
+            Public HasDc As Boolean = False
+            Public Ac As ULong = 0UL
+            Public Dc As ULong = 0UL
+        End Class
+
+        Private Class PowerSchemeEvaluation
+            Public Guid As String = ""
+            Public Name As String = ""
+            Public QueryOk As Boolean = False
+            Public ErrorText As String = ""
+            Public IsMatch As Boolean = False
+            Public Score As Integer = 0
+            Public Reason As String = ""
         End Class
 
         <StructLayout(LayoutKind.Sequential)>
@@ -543,20 +578,231 @@ Namespace VRAMCleanStarLite
             Return True
         End Function
 
-        Private Shared Function FindSchemeByAlias(schemes As Dictionary(Of String, String), aliases As String()) As String
-            If schemes Is Nothing OrElse schemes.Count = 0 Then Return ""
-            For Each candidate In aliases
-                For Each kvp In schemes
-                    If String.Equals(kvp.Value, candidate, StringComparison.OrdinalIgnoreCase) Then Return kvp.Key
-                Next
+        Private Shared Function IsTrackedPowerSettingGuid(guid As String) As Boolean
+            Select Case guid
+                Case PowerSettingProcMinState, PowerSettingProcMaxState, PowerSettingPerfBoostPolicy,
+                     PowerSettingDiskIdle, PowerSettingStandbyIdle, PowerSettingHibernateIdle, PowerSettingPcieAspm
+                    Return True
+                Case Else
+                    Return False
+            End Select
+        End Function
+
+        Private Shared Function IsTrackedPowerSubgroupGuid(guid As String) As Boolean
+            Select Case guid
+                Case PowerSubgroupProcessor, PowerSubgroupDisk, PowerSubgroupSleep, PowerSubgroupPcie
+                    Return True
+                Case Else
+                    Return False
+            End Select
+        End Function
+
+        Private Shared Sub CommitPowerSetting(target As Dictionary(Of String, PowerSettingValues), settingGuid As String, subgroupGuid As String, values As List(Of ULong))
+            If String.IsNullOrEmpty(settingGuid) OrElse values Is Nothing OrElse values.Count < 2 Then Return
+            target(settingGuid) = New PowerSettingValues With {
+                .SubgroupGuid = subgroupGuid,
+                .HasAc = True,
+                .HasDc = True,
+                .Ac = values(values.Count - 2),
+                .Dc = values(values.Count - 1)
+            }
+        End Sub
+
+        ''' <summary>
+        ''' Parst powercfg /query sprachunabhängig: erkannt werden nur GUIDs und 0x-Werte.
+        ''' Innerhalb eines Einstellungsblocks sind die letzten beiden Hexwerte AC und DC.
+        ''' </summary>
+        Private Shared Function ParsePowerSchemeSettings(output As String) As Dictionary(Of String, PowerSettingValues)
+            Dim result As New Dictionary(Of String, PowerSettingValues)(StringComparer.OrdinalIgnoreCase)
+            If String.IsNullOrEmpty(output) Then Return result
+            Dim currentSetting As String = ""
+            Dim currentSubgroup As String = ""
+            Dim currentValues As New List(Of ULong)()
+            For Each rawLine As String In output.Split(New Char() {ChrW(13), ChrW(10)}, StringSplitOptions.None)
+                Dim line = rawLine.Trim()
+                If line.Length = 0 Then Continue For
+                Dim gm = Regex.Match(line, GuidPattern)
+                If gm.Success Then
+                    Dim candidate = gm.Value.ToLowerInvariant()
+                    If IsTrackedPowerSettingGuid(candidate) Then
+                        CommitPowerSetting(result, currentSetting, currentSubgroup, currentValues)
+                        currentSetting = candidate
+                        currentValues.Clear()
+                    Else
+                        CommitPowerSetting(result, currentSetting, currentSubgroup, currentValues)
+                        currentSetting = ""
+                        currentValues.Clear()
+                        If IsTrackedPowerSubgroupGuid(candidate) Then currentSubgroup = candidate
+                    End If
+                    Continue For
+                End If
+                If currentSetting <> "" Then
+                    Dim vm = Regex.Match(line, "0x([0-9a-fA-F]{1,16})")
+                    If vm.Success Then
+                        Dim parsed As ULong
+                        If ULong.TryParse(vm.Groups(1).Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, parsed) Then
+                            currentValues.Add(parsed)
+                        End If
+                    End If
+                End If
             Next
-            For Each candidate In aliases
-                For Each kvp In schemes
-                    If Not String.IsNullOrEmpty(kvp.Value) AndAlso kvp.Value.IndexOf(candidate, StringComparison.OrdinalIgnoreCase) >= 0 Then Return kvp.Key
-                Next
+            CommitPowerSetting(result, currentSetting, currentSubgroup, currentValues)
+            Return result
+        End Function
+
+        Private Shared Function TryGetSettingAc(settings As Dictionary(Of String, PowerSettingValues), settingGuid As String, expectedSubgroup As String, ByRef value As ULong) As Boolean
+            value = 0UL
+            If settings Is Nothing Then Return False
+            Dim info As PowerSettingValues = Nothing
+            If Not settings.TryGetValue(settingGuid, info) OrElse info Is Nothing OrElse Not info.HasAc Then Return False
+            If Not String.Equals(info.SubgroupGuid, expectedSubgroup, StringComparison.OrdinalIgnoreCase) Then Return False
+            value = info.Ac
+            Return True
+        End Function
+
+        Private Shared Function PowerValueText(hasValue As Boolean, value As ULong) As String
+            If Not hasValue Then Return "fehlt"
+            Return value.ToString(CultureInfo.InvariantCulture)
+        End Function
+
+        Private Shared Function EvaluatePowerSchemeOutput(guid As String, name As String, output As String) As PowerSchemeEvaluation
+            Dim ev As New PowerSchemeEvaluation With {
+                .Guid = guid,
+                .Name = name,
+                .QueryOk = True
+            }
+            Dim settings = ParsePowerSchemeSettings(output)
+            Dim minVal As ULong = 0UL, maxVal As ULong = 0UL
+            Dim diskVal As ULong = 0UL, standbyVal As ULong = 0UL, hibernateVal As ULong = 0UL
+            Dim aspmVal As ULong = 0UL, boostVal As ULong = 0UL
+            Dim hasMin = TryGetSettingAc(settings, PowerSettingProcMinState, PowerSubgroupProcessor, minVal)
+            Dim hasMax = TryGetSettingAc(settings, PowerSettingProcMaxState, PowerSubgroupProcessor, maxVal)
+            Dim hasDisk = TryGetSettingAc(settings, PowerSettingDiskIdle, PowerSubgroupDisk, diskVal)
+            Dim hasStandby = TryGetSettingAc(settings, PowerSettingStandbyIdle, PowerSubgroupSleep, standbyVal)
+            Dim hasHibernate = TryGetSettingAc(settings, PowerSettingHibernateIdle, PowerSubgroupSleep, hibernateVal)
+            Dim hasAspm = TryGetSettingAc(settings, PowerSettingPcieAspm, PowerSubgroupPcie, aspmVal)
+            Dim hasBoost = TryGetSettingAc(settings, PowerSettingPerfBoostPolicy, PowerSubgroupProcessor, boostVal)
+
+            If settings.Count = 0 OrElse Not hasMin OrElse Not hasMax Then
+                ev.QueryOk = False
+                ev.ErrorText = If(settings.Count = 0, "keine bekannten Leistungsparameter erkannt", "CPU-Min/Max-Leistungszustand nicht lesbar")
+                ev.Reason = "Abfrage unvollständig: " & ev.ErrorText & "; kein Match, kein Duplikat-Fallback"
+                Return ev
+            End If
+
+            Dim coreOk = hasMin AndAlso hasMax AndAlso minVal = 100UL AndAlso maxVal = 100UL
+            Dim support As Integer = 0
+            Dim details As New List(Of String)()
+            details.Add("CPU-Min/Max AC=" & PowerValueText(hasMin, minVal) & "/" & PowerValueText(hasMax, maxVal) & If(coreOk, " [OK]", " [erforderlich 100/100]"))
+
+            If hasDisk AndAlso diskVal = 0UL Then
+                support += 1
+                details.Add("Disk-Idle AC=0 [OK]")
+            Else
+                details.Add("Disk-Idle AC=" & PowerValueText(hasDisk, diskVal) & " [nicht 0]")
+            End If
+            If hasStandby AndAlso standbyVal = 0UL Then
+                support += 1
+                details.Add("Standby-Idle AC=0 [OK]")
+            Else
+                details.Add("Standby-Idle AC=" & PowerValueText(hasStandby, standbyVal) & " [nicht 0]")
+            End If
+            If hasHibernate AndAlso hibernateVal = 0UL Then
+                support += 1
+                details.Add("Hibernate-Idle AC=0 [OK]")
+            Else
+                details.Add("Hibernate-Idle AC=" & PowerValueText(hasHibernate, hibernateVal) & " [nicht 0]")
+            End If
+            If hasAspm AndAlso aspmVal = 0UL Then
+                support += 1
+                details.Add("PCIe-ASPM AC=0 [OK]")
+            Else
+                details.Add("PCIe-ASPM AC=" & PowerValueText(hasAspm, aspmVal) & " [nicht 0]")
+            End If
+            If hasBoost AndAlso boostVal >= 100UL Then
+                support += 1
+                details.Add("Boost-Policy AC=" & PowerValueText(hasBoost, boostVal) & " [OK, >=100]")
+            Else
+                details.Add("Boost-Policy AC=" & PowerValueText(hasBoost, boostVal) & " [nicht >=100]")
+            End If
+
+            ev.Score = support
+            ev.IsMatch = coreOk AndAlso support >= 2
+            ev.Reason = String.Join("; ", details.ToArray()) &
+                "; Kern=" & If(coreOk, "OK", "NEIN") &
+                ", Zusatz=" & support.ToString(CultureInfo.InvariantCulture) & "/5, " &
+                If(ev.IsMatch, "MATCH", "kein Match")
+            Return ev
+        End Function
+
+        Private Shared Function QueryPowerScheme(guid As String, name As String) As PowerSchemeEvaluation
+            Dim ev As New PowerSchemeEvaluation With {
+                .Guid = guid,
+                .Name = name
+            }
+            Dim parsedGuid As Guid
+            If Not System.Guid.TryParse(guid, parsedGuid) Then
+                ev.ErrorText = "ungültige GUID"
+                ev.Reason = "Abfrage nicht möglich: ungültige GUID"
+                Return ev
+            End If
+            Dim r = RunPowerCfg("/query " & parsedGuid.ToString("D"))
+            If Not r.Ok Then
+                ev.ErrorText = r.DescribeFailure()
+                ev.Reason = "Abfrage fehlgeschlagen: " & ev.ErrorText
+                Return ev
+            End If
+            Return EvaluatePowerSchemeOutput(guid, name, r.StdOut)
+        End Function
+
+        Private Shared Function SchemePreferenceRank(guid As String) As Integer
+            If String.Equals(guid, UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) Then Return 0
+            If String.Equals(guid, HighPerformanceGuid, StringComparison.OrdinalIgnoreCase) Then Return 1
+            Return 2
+        End Function
+
+        Private Shared Function GetFallbackSchemeDisplayName(guid As String) As String
+            If String.Equals(guid, UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) Then Return "Ultimative Leistung"
+            If String.Equals(guid, HighPerformanceGuid, StringComparison.OrdinalIgnoreCase) Then Return "Höchstleistung"
+            Return guid
+        End Function
+
+        Private Shared Function ExtractUnseenSchemeGuid(output As String, seen As HashSet(Of String)) As String
+            If String.IsNullOrEmpty(output) Then Return ""
+            For Each m As Match In Regex.Matches(output, GuidPattern)
+                Dim g = m.Value
+                If g.Equals(UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) Then Continue For
+                If seen Is Nothing OrElse Not seen.Contains(g) Then Return g
             Next
             Return ""
         End Function
+
+        Private Shared Function BuildPowerPlanAudit(activeGuid As String, activeName As String, evaluations As List(Of PowerSchemeEvaluation), decision As String) As String
+            Dim sb As New StringBuilder()
+            sb.AppendLine("Energieprofil-Prüfung (StartSession):")
+            sb.AppendLine("  Aktiv: " & activeGuid & " (" & activeName & ")")
+            For Each ev In evaluations
+                Dim displayName = If(String.IsNullOrWhiteSpace(ev.Name), "?", ev.Name)
+                sb.AppendLine("  Geprüft " & ev.Guid & " (" & displayName & "): " & If(ev.IsMatch, "MATCH", "kein Match") & " | " & ev.Reason)
+            Next
+            sb.AppendLine("  Entscheidung: " & decision)
+            Return sb.ToString()
+        End Function
+
+        Private Shared Sub WritePowerPlanAuditLog(text As String)
+            If String.IsNullOrWhiteSpace(text) Then Exit Sub
+            Dim entry = "[" & DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) & "]" & Environment.NewLine &
+                        text.TrimEnd() & Environment.NewLine &
+                        New String("-"c, 72) & Environment.NewLine
+            For Each stateDir As String In GetStateDirectories()
+                Try
+                    Directory.CreateDirectory(stateDir)
+                    File.AppendAllText(Path.Combine(stateDir, PowerPlanLogFileName), entry, New UTF8Encoding(False))
+                    Return
+                Catch
+                End Try
+            Next
+        End Sub
 
         Private Shared Function ApplyScheme(schemeGuid As String, profileName As String) As BoostResult
             Dim parsed As Guid
@@ -624,34 +870,121 @@ Namespace VRAMCleanStarLite
                 Return Fail(UnsupportedStatus, UnsupportedStatus & ": powercfg /list lieferte keine verfügbaren Energieprofile (z. B. Modern Standby oder fehlende Rechte).")
             End If
 
+            ' Alle vorhandenen Profile über ihre echten Einstellungen prüfen, nie blind nach Namen.
+            Dim evaluations As New List(Of PowerSchemeEvaluation)()
+            Dim activeEval = QueryPowerScheme(activeGuid, activeName)
+            evaluations.Add(activeEval)
+            For Each kvp In schemes
+                If Not String.Equals(kvp.Key, activeGuid, StringComparison.OrdinalIgnoreCase) Then
+                    evaluations.Add(QueryPowerScheme(kvp.Key, kvp.Value))
+                End If
+            Next
+
             Dim targetGuid = ""
             Dim targetName = ""
-            If schemes.ContainsKey(UltimatePerformanceGuid) Then
-                targetGuid = UltimatePerformanceGuid
-                targetName = schemes(UltimatePerformanceGuid)
-            ElseIf schemes.ContainsKey(HighPerformanceGuid) Then
-                targetGuid = HighPerformanceGuid
-                targetName = schemes(HighPerformanceGuid)
+            Dim targetUnchanged As Boolean = False
+            Dim createdFallback As Boolean = False
+            Dim decision As String = ""
+            Dim chosen As PowerSchemeEvaluation = Nothing
+
+            If activeEval.IsMatch Then
+                chosen = activeEval
+                targetGuid = activeGuid
+                targetName = activeName
+                targetUnchanged = True
+                decision = "Aktives Profil " & activeGuid & " erfüllt die Leistungskriterien; keine Änderung, kein neues Profil, kein Duplikat erstellt."
             Else
-                ' Dynamisch nach Namen suchen: auch angelegte/kopierte Profile mit eigenem GUID
-                ' (z. B. "Ultimative Leistung") werden als Boost-Ziel erkannt.
-                targetGuid = FindSchemeByAlias(schemes, {"Ultimative Leistung", "Ultimate Performance"})
-                If String.IsNullOrEmpty(targetGuid) Then
-                    targetGuid = FindSchemeByAlias(schemes, {"Höchstleistung", "High performance", "High Performance"})
+                Dim bestScore As Integer = -1
+                Dim bestRank As Integer = Integer.MaxValue
+                For Each ev In evaluations
+                    If String.Equals(ev.Guid, activeGuid, StringComparison.OrdinalIgnoreCase) Then Continue For
+                    If Not ev.IsMatch Then Continue For
+                    Dim rank = SchemePreferenceRank(ev.Guid)
+                    If ev.Score > bestScore OrElse (ev.Score = bestScore AndAlso rank < bestRank) Then
+                        chosen = ev
+                        bestScore = ev.Score
+                        bestRank = rank
+                    End If
+                Next
+                If chosen IsNot Nothing Then
+                    targetGuid = chosen.Guid
+                    targetName = chosen.Name
+                    If String.IsNullOrWhiteSpace(targetName) OrElse String.Equals(targetName, targetGuid, StringComparison.OrdinalIgnoreCase) Then
+                        targetName = GetFallbackSchemeDisplayName(targetGuid)
+                    End If
+                    decision = "Bestehendes Profil " & targetGuid & " (" & targetName & ") erfüllt die Leistungskriterien; Aktivierung per /setactive, kein neues Profil, kein Duplikat erstellt."
                 End If
-                If Not String.IsNullOrEmpty(targetGuid) Then targetName = schemes(targetGuid)
-            End If
-            If String.IsNullOrEmpty(targetGuid) Then
-                Return Fail(UnsupportedStatus, UnsupportedStatus & ": weder Ultimative Leistung noch Höchstleistung verfügbar (z. B. Laptop mit Modern Standby). Aktives Profil bleibt unverändert: " & activeName)
             End If
 
-            If String.IsNullOrWhiteSpace(targetName) OrElse String.Equals(targetName, targetGuid, StringComparison.OrdinalIgnoreCase) Then
-                If targetGuid.Equals(UltimatePerformanceGuid, StringComparison.OrdinalIgnoreCase) OrElse targetName.IndexOf("Ultimative", StringComparison.OrdinalIgnoreCase) >= 0 OrElse targetName.IndexOf("Ultimate", StringComparison.OrdinalIgnoreCase) >= 0 Then
-                    targetName = "Ultimative Leistung"
-                Else
-                    targetName = "Höchstleistung"
+            If String.IsNullOrEmpty(targetGuid) Then
+                Dim allQueriesOk As Boolean = True
+                For Each ev In evaluations
+                    If Not ev.QueryOk Then
+                        allQueriesOk = False
+                        Exit For
+                    End If
+                Next
+                If Not allQueriesOk Then
+                    decision = "Mindestens ein vorhandenes Profil war nicht lesbar; kein neues Profil erstellt (kein blindes Duplikat)."
+                    LastSchemeAuditLog = BuildPowerPlanAudit(activeGuid, activeName, evaluations, decision)
+                    WritePowerPlanAuditLog(LastSchemeAuditLog)
+                    Return Fail(UnsupportedStatus, UnsupportedStatus & ": Energieprofil-Einstellungen nicht vollständig lesbar; kein neues Profil erstellt. Details: " & PowerPlanLogFileName)
                 End If
+
+                ' Einmaliges Fallback nur, wenn kein vorhandenes Profil die Kriterien erfüllt.
+                Dim seenBefore As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+                For Each kvp In schemes
+                    seenBefore.Add(kvp.Key)
+                Next
+                Dim rDup = RunPowerCfg("/duplicatescheme " & UltimatePerformanceGuid)
+                If Not rDup.Ok Then
+                    decision = "Kein passendes bestehendes Profil; einmaliges /duplicatescheme fehlgeschlagen: " & rDup.DescribeFailure()
+                    LastSchemeAuditLog = BuildPowerPlanAudit(activeGuid, activeName, evaluations, decision)
+                    WritePowerPlanAuditLog(LastSchemeAuditLog)
+                    Return Fail(UnsupportedStatus, UnsupportedStatus & ": kein passendes Energieprofil und /duplicatescheme fehlgeschlagen (" & rDup.DescribeFailure() & ").")
+                End If
+
+                Dim newGuid = ""
+                Dim newName = ""
+                For Each kvp In GetAvailableSchemes()
+                    If Not seenBefore.Contains(kvp.Key) Then
+                        newGuid = kvp.Key
+                        newName = kvp.Value
+                        Exit For
+                    End If
+                Next
+                If String.IsNullOrEmpty(newGuid) Then
+                    newGuid = ExtractUnseenSchemeGuid(rDup.StdOut, seenBefore)
+                End If
+                If String.IsNullOrEmpty(newGuid) Then
+                    decision = "Einmaliges /duplicatescheme lief, aber neue Profil-GUID war nicht erkennbar; kein Wechsel."
+                    LastSchemeAuditLog = BuildPowerPlanAudit(activeGuid, activeName, evaluations, decision)
+                    WritePowerPlanAuditLog(LastSchemeAuditLog)
+                    Return Fail("Fehler", "powercfg /duplicatescheme lief, aber die neue Profil-GUID war nicht erkennbar; Profil wurde nicht aktiviert. Details: " & PowerPlanLogFileName)
+                End If
+                If String.IsNullOrWhiteSpace(newName) OrElse String.Equals(newName, newGuid, StringComparison.OrdinalIgnoreCase) Then
+                    newName = ExtractSchemeName(rDup.StdOut, newGuid)
+                End If
+                If String.IsNullOrWhiteSpace(newName) OrElse String.Equals(newName, newGuid, StringComparison.OrdinalIgnoreCase) Then
+                    newName = "Ultimative Leistung"
+                End If
+                Dim newEval = QueryPowerScheme(newGuid, newName)
+                evaluations.Add(newEval)
+                If Not newEval.IsMatch Then
+                    decision = "Einmaliges /duplicatescheme erstellte " & newGuid & " (" & newName & "), Kriterien aber nicht erfüllt; kein Wechsel."
+                    LastSchemeAuditLog = BuildPowerPlanAudit(activeGuid, activeName, evaluations, decision)
+                    WritePowerPlanAuditLog(LastSchemeAuditLog)
+                    Return Fail("Fehler", "powercfg /duplicatescheme erstellte " & newGuid & ", aber die Leistungskriterien wurden nicht erfüllt; kein Wechsel. Details: " & PowerPlanLogFileName)
+                End If
+                chosen = newEval
+                targetGuid = newGuid
+                targetName = newName
+                createdFallback = True
+                decision = "Kein passendes bestehendes Profil; einmalig /duplicatescheme " & UltimatePerformanceGuid & " ausgeführt -> neues Profil " & newGuid & " (" & newName & ") wird aktiviert."
             End If
+
+            LastSchemeAuditLog = BuildPowerPlanAudit(activeGuid, activeName, evaluations, decision)
+            WritePowerPlanAuditLog(LastSchemeAuditLog)
 
             Dim previous = ReadStateFile()
             Dim preservedPriorities As New List(Of PriorityRestoreEntry)()
@@ -681,7 +1014,18 @@ Namespace VRAMCleanStarLite
                 Return Fail("Fehler", "session_state.json konnte nicht geschrieben werden; Energieprofil wurde nicht umgeschaltet.")
             End If
 
-            Dim apply = ApplyScheme(targetGuid, targetName)
+            Dim apply As BoostResult
+            If targetUnchanged Then
+                ' Aktives Profil passt bereits: kein /setactive und kein neues Profil.
+                apply = New BoostResult With {
+                    .Success = True,
+                    .Status = "Aktiv",
+                    .Message = "Energieprofil unverändert: " & targetName,
+                    .ProfileName = targetName
+                }
+            Else
+                apply = ApplyScheme(targetGuid, targetName)
+            End If
             If Not apply.Success Then
                 If previous IsNot Nothing AndAlso (previous.Active OrElse (previous.PriorityRestores IsNot Nothing AndAlso previous.PriorityRestores.Count > 0) OrElse (previous.AffinityRestores IsNot Nothing AndAlso previous.AffinityRestores.Count > 0)) Then
                     WriteStateFile(previous)
@@ -710,11 +1054,20 @@ Namespace VRAMCleanStarLite
                 End If
             End If
 
-            Dim msg = "Game-Session aktiv: " & targetName & " (vorher: " & activeName & ")"
+            Dim planMode As String
+            If createdFallback Then
+                planMode = "einmalig neu erstellt"
+            ElseIf targetUnchanged Then
+                planMode = "bestehendes aktives Profil, kein Duplikat"
+            Else
+                planMode = "bestehendes Profil, kein Duplikat"
+            End If
+            Dim msg = "Game-Session aktiv: " & targetName & " (vorher: " & activeName & "; " & planMode & ")"
             If Not String.IsNullOrEmpty(timerMessage) Then msg &= " | " & timerMessage
             LastMessage = msg
             apply.Message = msg
             apply.OriginalProfileName = activeName
+            apply.PowerPlanChanged = Not targetUnchanged
             Return apply
         End Function
 

@@ -1,0 +1,26 @@
+VRAM & RAM Optimizer by cloyenn
+Copyright (C) 2026 cloyenn
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Any modified versions or forks distributed to others MUST remain open source
+under the GNU General Public License v3.0 (GPL-3.0) and preserve the original
+author copyright notices ("cloyenn") and change history.
+
+Full text of the GNU General Public License v3.0:
+https://www.gnu.org/licenses/gpl-3.0.txt
+
+Open-source techniques & credits:
+- Memory working-set & standby purge architecture inspired by Mem Reduct (GPL-3.0).
+- Disk/GPU shader cache cleanup categories inspired by BleachBit (GPL-3.0).
+- Windows performance, privacy & UWP debloat concepts inspired by Optimizer (GPL-3.0),
+  WinUtil / Win11Debloat (MIT), EnergyStar EcoQoS (MIT), and ISLC timer concepts.
+All C# and PowerShell code in this repository runs natively via Windows APIs without external binaries.

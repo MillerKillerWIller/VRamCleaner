@@ -36,7 +36,17 @@ Namespace VRAMCleanStarLite
         Me.chProtectedCategory = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
         Me.chProtectedReason = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
         Me.chProtectedWindow = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
+        Me.tabMain = New DarkTabControl()
+        Me.tabVram = New System.Windows.Forms.TabPage()
+        Me.tabBenchmark = New System.Windows.Forms.TabPage()
+        Me.panelBenchmarkTop = New System.Windows.Forms.Panel()
         Me.panelTop = New System.Windows.Forms.Panel()
+        Me.lvBenchmarkDetails = New System.Windows.Forms.ListView()
+        Me.chBenchmarkMetric = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
+        Me.chBenchmarkBaseline = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
+        Me.chBenchmarkBoosted = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
+        Me.chBenchmarkDelta = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
+        Me.chBenchmarkStatus = CType(New System.Windows.Forms.ColumnHeader(), System.Windows.Forms.ColumnHeader)
         Me.lblMode = New System.Windows.Forms.Label()
         Me.cboScanMode = New System.Windows.Forms.ComboBox()
         Me.lblAdapters = New System.Windows.Forms.Label()
@@ -56,6 +66,10 @@ Namespace VRAMCleanStarLite
         Me.tlpButtons = New System.Windows.Forms.TableLayoutPanel()
         Me.btnCloseSelected = New System.Windows.Forms.Button()
         Me.btnCloseAll = New System.Windows.Forms.Button()
+        Me.tabMain.SuspendLayout()
+        Me.tabVram.SuspendLayout()
+        Me.tabBenchmark.SuspendLayout()
+        Me.panelBenchmarkTop.SuspendLayout()
         CType(Me.splitContainer, System.ComponentModel.ISupportInitialize).BeginInit()
         Me.splitContainer.Panel1.SuspendLayout()
         Me.splitContainer.Panel2.SuspendLayout()
@@ -74,7 +88,7 @@ Namespace VRAMCleanStarLite
         'splitContainer
         '
         Me.splitContainer.Dock = System.Windows.Forms.DockStyle.Fill
-        Me.splitContainer.Location = New System.Drawing.Point(0, 88)
+        Me.splitContainer.Location = New System.Drawing.Point(0, 252)
         Me.splitContainer.Name = "splitContainer"
         Me.splitContainer.Orientation = System.Windows.Forms.Orientation.Horizontal
         '
@@ -89,8 +103,8 @@ Namespace VRAMCleanStarLite
         Me.splitContainer.Panel2.Controls.Add(Me.tlpProtected)
         Me.splitContainer.Panel2MinSize = 120
         Me.splitContainer.Panel2.Padding = New System.Windows.Forms.Padding(0)
-        Me.splitContainer.Size = New System.Drawing.Size(1120, 408)
-        Me.splitContainer.SplitterDistance = 220
+        Me.splitContainer.Size = New System.Drawing.Size(1120, 300)
+        Me.splitContainer.SplitterDistance = 176
         Me.splitContainer.SplitterWidth = 1
         Me.splitContainer.TabIndex = 0
         '
@@ -288,7 +302,7 @@ Namespace VRAMCleanStarLite
         Me.panelTop.Location = New System.Drawing.Point(0, 0)
         Me.panelTop.Name = "panelTop"
         Me.panelTop.Padding = New System.Windows.Forms.Padding(16, 12, 16, 12)
-        Me.panelTop.Size = New System.Drawing.Size(1120, 246)
+        Me.panelTop.Size = New System.Drawing.Size(1120, 252)
         Me.panelTop.TabIndex = 1
         '
         'lblMode
@@ -411,15 +425,15 @@ Namespace VRAMCleanStarLite
         Me.tlpBottom.Controls.Add(Me.lblStatus, 0, 1)
         Me.tlpBottom.Controls.Add(Me.tlpButtons, 1, 0)
         Me.tlpBottom.Dock = System.Windows.Forms.DockStyle.Bottom
-        Me.tlpBottom.Location = New System.Drawing.Point(0, 496)
+        Me.tlpBottom.Location = New System.Drawing.Point(0, 566)
         Me.tlpBottom.Name = "tlpBottom"
         Me.tlpBottom.Padding = New System.Windows.Forms.Padding(16, 8, 16, 8)
         Me.tlpBottom.RowCount = 2
-        Me.tlpBottom.RowStyles.Add(New System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 40.0!))
+        Me.tlpBottom.RowStyles.Add(New System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 44.0!))
         Me.tlpBottom.RowStyles.Add(New System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100.0!))
-        Me.tlpBottom.Size = New System.Drawing.Size(1120, 84)
+        Me.tlpBottom.Size = New System.Drawing.Size(1120, 88)
         Me.tlpBottom.TabIndex = 2
-        Me.tlpBottom.SetRowSpan(Me.tlpButtons, 2)
+        Me.tlpBottom.SetColumnSpan(Me.lblStatus, 2)
         '
         'pnlBadges
         '
@@ -432,7 +446,7 @@ Namespace VRAMCleanStarLite
         Me.pnlBadges.Margin = New System.Windows.Forms.Padding(0)
         Me.pnlBadges.Name = "pnlBadges"
         Me.pnlBadges.Padding = New System.Windows.Forms.Padding(0, 4, 0, 0)
-        Me.pnlBadges.Size = New System.Drawing.Size(808, 40)
+        Me.pnlBadges.Size = New System.Drawing.Size(808, 44)
         Me.pnlBadges.TabIndex = 0
         Me.pnlBadges.WrapContents = False
         '
@@ -475,9 +489,9 @@ Namespace VRAMCleanStarLite
         Me.lblStatus.Font = New System.Drawing.Font("Segoe UI", 9.0!, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, CType(0, Byte))
         Me.lblStatus.ForeColor = System.Drawing.Color.FromArgb(CType(CType(113, Byte), Integer), CType(CType(113, Byte), Integer), CType(CType(122, Byte), Integer))
         Me.lblStatus.Location = New System.Drawing.Point(16, 52)
-        Me.lblStatus.Margin = New System.Windows.Forms.Padding(0, 4, 8, 0)
+        Me.lblStatus.Margin = New System.Windows.Forms.Padding(0, 4, 0, 0)
         Me.lblStatus.Name = "lblStatus"
-        Me.lblStatus.Size = New System.Drawing.Size(800, 24)
+        Me.lblStatus.Size = New System.Drawing.Size(1088, 28)
         Me.lblStatus.TabIndex = 1
         Me.lblStatus.Text = "Bereit. Klicken Sie SCAN."
         Me.lblStatus.TextAlign = System.Drawing.ContentAlignment.MiddleLeft
@@ -495,7 +509,7 @@ Namespace VRAMCleanStarLite
         Me.tlpButtons.Name = "tlpButtons"
         Me.tlpButtons.RowCount = 1
         Me.tlpButtons.RowStyles.Add(New System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100.0!))
-        Me.tlpButtons.Size = New System.Drawing.Size(276, 68)
+        Me.tlpButtons.Size = New System.Drawing.Size(276, 44)
         Me.tlpButtons.TabIndex = 2
         '
         'btnCloseSelected
@@ -526,19 +540,116 @@ Namespace VRAMCleanStarLite
         Me.btnCloseAll.Text = "ALLES SCHLIESSEN"
         Me.btnCloseAll.UseVisualStyleBackColor = True
         '
+        'tabMain
+        '
+        Me.tabMain.Controls.Add(Me.tabVram)
+        Me.tabMain.Controls.Add(Me.tabBenchmark)
+        Me.tabMain.Dock = System.Windows.Forms.DockStyle.Fill
+        Me.tabMain.DrawMode = System.Windows.Forms.TabDrawMode.OwnerDrawFixed
+        Me.tabMain.ItemSize = New System.Drawing.Size(180, 32)
+        Me.tabMain.Location = New System.Drawing.Point(0, 0)
+        Me.tabMain.Name = "tabMain"
+        Me.tabMain.SelectedIndex = 0
+        Me.tabMain.Size = New System.Drawing.Size(1120, 680)
+        Me.tabMain.SizeMode = System.Windows.Forms.TabSizeMode.Fixed
+        Me.tabMain.TabIndex = 0
+        '
+        'tabVram
+        '
+        Me.tabVram.BackColor = System.Drawing.Color.FromArgb(CType(CType(24, Byte), Integer), CType(CType(24, Byte), Integer), CType(CType(27, Byte), Integer))
+        Me.tabVram.Controls.Add(Me.splitContainer)
+        Me.tabVram.Controls.Add(Me.tlpBottom)
+        Me.tabVram.Controls.Add(Me.panelTop)
+        Me.tabVram.Location = New System.Drawing.Point(4, 36)
+        Me.tabVram.Name = "tabVram"
+        Me.tabVram.Padding = New System.Windows.Forms.Padding(0)
+        Me.tabVram.Size = New System.Drawing.Size(1112, 640)
+        Me.tabVram.TabIndex = 0
+        Me.tabVram.Text = "VRAM / Prozesse"
+        '
+        'tabBenchmark
+        '
+        Me.tabBenchmark.BackColor = System.Drawing.Color.FromArgb(CType(CType(24, Byte), Integer), CType(CType(24, Byte), Integer), CType(CType(27, Byte), Integer))
+        Me.tabBenchmark.Controls.Add(Me.lvBenchmarkDetails)
+        Me.tabBenchmark.Controls.Add(Me.panelBenchmarkTop)
+        Me.tabBenchmark.Location = New System.Drawing.Point(4, 36)
+        Me.tabBenchmark.Name = "tabBenchmark"
+        Me.tabBenchmark.Padding = New System.Windows.Forms.Padding(16, 10, 16, 14)
+        Me.tabBenchmark.Size = New System.Drawing.Size(1112, 640)
+        Me.tabBenchmark.TabIndex = 1
+        Me.tabBenchmark.Text = "Benchmark"
+        '
+        'panelBenchmarkTop
+        '
+        Me.panelBenchmarkTop.BackColor = System.Drawing.Color.FromArgb(CType(CType(24, Byte), Integer), CType(CType(24, Byte), Integer), CType(CType(27, Byte), Integer))
+        Me.panelBenchmarkTop.Dock = System.Windows.Forms.DockStyle.Top
+        Me.panelBenchmarkTop.Location = New System.Drawing.Point(16, 10)
+        Me.panelBenchmarkTop.Name = "panelBenchmarkTop"
+        Me.panelBenchmarkTop.Size = New System.Drawing.Size(1080, 156)
+        Me.panelBenchmarkTop.TabIndex = 0
+        '
+        'lvBenchmarkDetails
+        '
+        Me.lvBenchmarkDetails.BackColor = System.Drawing.Color.FromArgb(CType(CType(32, Byte), Integer), CType(CType(32, Byte), Integer), CType(CType(36, Byte), Integer))
+        Me.lvBenchmarkDetails.BorderStyle = System.Windows.Forms.BorderStyle.None
+        Me.lvBenchmarkDetails.Columns.AddRange(New System.Windows.Forms.ColumnHeader() {Me.chBenchmarkMetric, Me.chBenchmarkBaseline, Me.chBenchmarkBoosted, Me.chBenchmarkDelta, Me.chBenchmarkStatus})
+        Me.lvBenchmarkDetails.Dock = System.Windows.Forms.DockStyle.Fill
+        Me.lvBenchmarkDetails.ForeColor = System.Drawing.Color.FromArgb(CType(CType(244, Byte), Integer), CType(CType(244, Byte), Integer), CType(CType(245, Byte), Integer))
+        Me.lvBenchmarkDetails.FullRowSelect = True
+        Me.lvBenchmarkDetails.GridLines = False
+        Me.lvBenchmarkDetails.HeaderStyle = System.Windows.Forms.ColumnHeaderStyle.Nonclickable
+        Me.lvBenchmarkDetails.HideSelection = False
+        Me.lvBenchmarkDetails.Location = New System.Drawing.Point(16, 166)
+        Me.lvBenchmarkDetails.MinimumSize = New System.Drawing.Size(400, 240)
+        Me.lvBenchmarkDetails.MultiSelect = False
+        Me.lvBenchmarkDetails.Name = "lvBenchmarkDetails"
+        Me.lvBenchmarkDetails.OwnerDraw = True
+        Me.lvBenchmarkDetails.Size = New System.Drawing.Size(1080, 460)
+        Me.lvBenchmarkDetails.TabIndex = 1
+        Me.lvBenchmarkDetails.UseCompatibleStateImageBehavior = False
+        Me.lvBenchmarkDetails.View = System.Windows.Forms.View.Details
+        '
+        'chBenchmarkMetric
+        '
+        Me.chBenchmarkMetric.Text = "Metrik"
+        Me.chBenchmarkMetric.Width = 170
+        '
+        'chBenchmarkBaseline
+        '
+        Me.chBenchmarkBaseline.Text = "Vorher/Baseline"
+        Me.chBenchmarkBaseline.Width = 220
+        '
+        'chBenchmarkBoosted
+        '
+        Me.chBenchmarkBoosted.Text = "Nachher/Boosted"
+        Me.chBenchmarkBoosted.Width = 220
+        '
+        'chBenchmarkDelta
+        '
+        Me.chBenchmarkDelta.Text = "Delta"
+        Me.chBenchmarkDelta.TextAlign = System.Windows.Forms.HorizontalAlignment.Right
+        Me.chBenchmarkDelta.Width = 150
+        '
+        'chBenchmarkStatus
+        '
+        Me.chBenchmarkStatus.Text = "Status/Plan"
+        Me.chBenchmarkStatus.Width = 328
+        '
         'MainForm
         '
         Me.AutoScaleDimensions = New System.Drawing.SizeF(7.0!, 15.0!)
         Me.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font
-        Me.ClientSize = New System.Drawing.Size(1120, 738)
-        Me.Controls.Add(Me.splitContainer)
-        Me.Controls.Add(Me.tlpBottom)
-        Me.Controls.Add(Me.panelTop)
+        Me.ClientSize = New System.Drawing.Size(1120, 680)
+        Me.Controls.Add(Me.tabMain)
         Me.Font = New System.Drawing.Font("Segoe UI", 9.0!, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, CType(0, Byte))
-        Me.MinimumSize = New System.Drawing.Size(1100, 718)
+        Me.MinimumSize = New System.Drawing.Size(1000, 700)
         Me.Name = "MainForm"
         Me.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen
         Me.Text = "VRAM-CleanStar Lite+"
+        Me.tabMain.ResumeLayout(False)
+        Me.tabVram.ResumeLayout(False)
+        Me.tabBenchmark.ResumeLayout(False)
+        Me.panelBenchmarkTop.ResumeLayout(False)
         Me.splitContainer.Panel1.ResumeLayout(False)
         Me.splitContainer.Panel2.ResumeLayout(False)
         CType(Me.splitContainer, System.ComponentModel.ISupportInitialize).EndInit()
@@ -559,6 +670,10 @@ Namespace VRAMCleanStarLite
 
     End Sub
 
+    Friend WithEvents tabMain As DarkTabControl
+    Friend WithEvents tabVram As System.Windows.Forms.TabPage
+    Friend WithEvents tabBenchmark As System.Windows.Forms.TabPage
+    Friend WithEvents panelBenchmarkTop As System.Windows.Forms.Panel
     Friend WithEvents splitContainer As System.Windows.Forms.SplitContainer
     Friend WithEvents tlpClosable As System.Windows.Forms.TableLayoutPanel
     Friend WithEvents lblClosableHeader As System.Windows.Forms.Label
@@ -582,6 +697,12 @@ Namespace VRAMCleanStarLite
     Friend WithEvents chProtectedReason As System.Windows.Forms.ColumnHeader
     Friend WithEvents chProtectedWindow As System.Windows.Forms.ColumnHeader
     Friend WithEvents panelTop As System.Windows.Forms.Panel
+    Friend WithEvents lvBenchmarkDetails As System.Windows.Forms.ListView
+    Friend WithEvents chBenchmarkMetric As System.Windows.Forms.ColumnHeader
+    Friend WithEvents chBenchmarkBaseline As System.Windows.Forms.ColumnHeader
+    Friend WithEvents chBenchmarkBoosted As System.Windows.Forms.ColumnHeader
+    Friend WithEvents chBenchmarkDelta As System.Windows.Forms.ColumnHeader
+    Friend WithEvents chBenchmarkStatus As System.Windows.Forms.ColumnHeader
     Friend WithEvents lblMode As System.Windows.Forms.Label
     Friend WithEvents cboScanMode As System.Windows.Forms.ComboBox
     Friend WithEvents lblAdapters As System.Windows.Forms.Label

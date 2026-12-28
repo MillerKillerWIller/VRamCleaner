@@ -45,6 +45,12 @@ Namespace VRAMCleanStarLite
                 sb.AppendLine("Overlay-/Recorder-Prozesse: " & String.Join(", ", overlays))
             End If
             sb.AppendLine("Hinweis: Overlay-/Recorder-Prozesse können GPU/CPU-Last erzeugen; Diagnose beendet oder ändert nichts.")
+            sb.AppendLine()
+            Try
+                sb.AppendLine(DxgiLiveVram.BuildDiagnosticsText())
+            Catch ex As Exception
+                sb.AppendLine("DXGI Live-VRAM (WDDM, nur lesend): nicht verfügbar (" & ex.Message & ") - Fallback auf bestehende GPU-Telemetrie.")
+            End Try
             Return sb.ToString()
         End Function
 
